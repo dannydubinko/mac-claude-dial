@@ -28,6 +28,19 @@ swiftc -O WarmthMenu.swift -o WarmthMenu
 ./install-login-item.sh
 ```
 
+## The pill
+
+Settings > Look changes how the menu bar pill looks. The fill follows the level (1-100).
+
+| Setting | Choices |
+| --- | --- |
+| Icon | Ring (default), Gauge, Bars, Dots. The level tiles in the pop-up use the same icon |
+| Pill colour | Graphite (default), Smoked, Deep dusk, Ember, Plum, Mono, Midnight |
+| Menu bar pill | Full, Outline, Plain (no background), Icon |
+| Panel colours | Midnight, Prism, Pulse: the colours of the pop-up |
+
+`./WarmthMenu --sheet out.png` draws every colour and icon at every level.
+
 ## Command line
 
 ```bash
