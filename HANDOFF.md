@@ -84,7 +84,7 @@ A new app name is a bigger step: the saved settings belong to the name `WarmthMe
 - Safety actions stay OFF until the owner says so.
 - No dimming of the screen.
 - Local git only: no push. `origin` still points to the GitHub repository; the owner will delete that repository.
-- Heat rule: about 60°C.
+- The mode on the dial sets the limits. There is no separate heat rule.
 - Claude never sets the level, the limits or the timer, never closes simulators it did not start, and never goes around a hold.
 - No personal data, emails or full home folder paths in the files.
 
