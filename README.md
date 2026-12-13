@@ -8,7 +8,7 @@ The limit is advice for your own scripts: it does not throttle the Mac by itself
 
 | File | What it does |
 | --- | --- |
-| `WarmthMenu.swift` | Menu bar app: pick a mode, see the chip temperature, schedule Sleep |
+| `WarmthMenu.swift` | Menu bar app. Left click: glass pop-up with the power levels. Right click: full menu |
 | `warmth` | Sets the warmth level (1-100) and answers "may a heavy job start?" |
 | `heat-check` | One short report: temperature, load, memory, simulators, verdict |
 | `sensors.swift` | Reads the temperature sensors |
@@ -16,7 +16,7 @@ The limit is advice for your own scripts: it does not throttle the Mac by itself
 
 ## Build and run
 
-Needs an Apple silicon Mac and the Xcode command line tools.
+Needs an Apple silicon Mac, macOS 26 or later (the pop-up uses Liquid Glass) and the Xcode command line tools.
 
 ```bash
 swiftc -O sensors.swift -o sensors

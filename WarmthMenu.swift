@@ -2,6 +2,7 @@
 // Build: swiftc -O WarmthMenu.swift -o WarmthMenu    Run: ./WarmthMenu &
 import Cocoa
 import CoreGraphics
+import SwiftUI
 
 let dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
 let home = NSHomeDirectory()
@@ -36,6 +37,14 @@ func colour(_ stops: [NSColor], _ level: Int) -> NSColor {
     return stops[i].blended(withFraction: t, of: stops[i + 1]) ?? stops[i]
 }
 
+// Three colours around the level's own place on the theme, so every level has its own gradient.
+func drift(_ stops: [NSColor], _ level: Int) -> [NSColor] {
+    let lo = Int(Double(max(0, min(100, level))) * 0.6)
+    return [colour(stops, lo), colour(stops, lo + 20), colour(stops, lo + 40)]
+}
+// White or dark text: whichever reads better on the worst part of the gradient.
+func ink(onAll cs: [NSColor]) -> NSColor { cs.contains { ink(on: $0) != .white } ? NSColor.black.withAlphaComponent(0.85) : .white }
+
 // Dark text on light pills (yellow, lime, light orange), white on dark ones. WCAG relative luminance.
 func ink(on c: NSColor) -> NSColor {
     guard let s = c.usingColorSpace(.sRGB) else { return .white }
@@ -46,8 +55,9 @@ func ink(on c: NSColor) -> NSColor {
 
 // Icon styles, all drawn in a 14 pt box. Each one fills up as the warmth number rises.
 let iconStyles = ["Circle", "Arc", "Ripple", "Tide", "Moon", "Sun", "Orbit", "Pie"]
-func icon(_ style: Int, _ level: Int, _ ink: NSColor) -> NSImage {
-    NSImage(size: NSSize(width: 14, height: 14), flipped: false) { _ in
+func icon(_ style: Int, _ level: Int, _ ink: NSColor, size: CGFloat = 14) -> NSImage {
+    NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
+        NSGraphicsContext.current?.cgContext.scaleBy(x: size / 14, y: size / 14)
         let f = CGFloat(max(0, min(100, level))) / 100, c = NSPoint(x: 7, y: 7)
         let faint = ink.withAlphaComponent(ink.alphaComponent * 0.35)
         func circle(_ r: CGFloat) -> NSBezierPath { NSBezierPath(ovalIn: NSRect(x: 7 - r, y: 7 - r, width: r * 2, height: r * 2)) }
@@ -70,10 +80,10 @@ func icon(_ style: Int, _ level: Int, _ ink: NSColor) -> NSImage {
             ring(6.2, 1.2, ink)
             NSGraphicsContext.saveGraphicsState(); circle(4.8).addClip()
             NSRect(x: 2.2, y: 2.2, width: 9.6, height: 9.6 * f).fill(); NSGraphicsContext.restoreGraphicsState()
-        case 4: // Moon: thin crescent to full moon
-            faint.setFill(); circle(6.2).fill(); ink.setFill()
+        case 4: // Moon: effort level, thin crescent (Sleep) to almost full (Forge). Own colours, so it glows on any theme.
+            hex(0x15121c).setFill(); circle(6.8).fill(); hex(0xfff6dc).setFill()
             let p = NSBezierPath(); p.appendArc(withCenter: c, radius: 6.2, startAngle: -90, endAngle: 90)
-            let k = 6.2 * (1 - 2 * f), h: CGFloat = 0.5523
+            let lit = 0.06 + 0.87 * f, k = 6.2 * (1 - 2 * lit), h: CGFloat = 0.5523
             p.curve(to: NSPoint(x: 7 + k, y: 7), controlPoint1: NSPoint(x: 7 + k * h, y: 13.2), controlPoint2: NSPoint(x: 7 + k, y: 7 + 6.2 * h))
             p.curve(to: NSPoint(x: 7, y: 0.8), controlPoint1: NSPoint(x: 7 + k, y: 7 - 6.2 * h), controlPoint2: NSPoint(x: 7 + k * h, y: 0.8))
             p.fill()
@@ -163,7 +173,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var brightnessNote = ""
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        item.menu = menu; menu.delegate = self
+        menu.delegate = self
+        item.button?.target = self; item.button?.action = #selector(clicked)
+        item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         refresh()
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.tick() }
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.watchWake() }
@@ -201,18 +213,56 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let size: CGFloat = 11.5
         let font = NSFont.systemFont(ofSize: size, weight: .bold)
         let rounded = font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) } ?? font
-        let pill = colour(stops, s.level), fg = ink(on: pill)
+        let colours = drift(stops, s.level), fg = ink(onAll: colours)
         let title = NSAttributedString(string: text, attributes: [.font: rounded, .foregroundColor: fg])
-        b.attributedTitle = title
-        b.image = icon(iconIndex, s.level, fg); b.imagePosition = .imageLeft; b.imageHugsTitle = true
-        item.length = ceil(title.size().width) + 14 + 14   // text + icon + gap and side padding
-        b.layer?.backgroundColor = pill.cgColor
-        b.layer?.cornerRadius = 9
+        let ts = title.size(), w = ceil(ts.width) + 14 + 18, h: CGFloat = 22, mark = icon(iconIndex, s.level, fg)
+        let pill = NSImage(size: NSSize(width: w, height: h), flipped: false) { r in
+            NSGradient(colors: colours)?.draw(in: NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9), angle: -35)
+            mark.draw(in: NSRect(x: 7, y: 4, width: 14, height: 14))
+            title.draw(at: NSPoint(x: 25, y: (h - ts.height) / 2)); return true
+        }
+        b.layer?.backgroundColor = NSColor.clear.cgColor
+        b.title = ""; b.image = pill; b.imagePosition = .imageOnly; item.length = w
+        b.setAccessibilityLabel("Warmth \(mode?.name ?? String(s.level)), chip \(chip) degrees")
+    }
+
+    // ---- Glass pop-up: left click. The full menu stays on right click and on the … button. ----
+    let dial = Dial()
+    lazy var panel: GlassPanel = {
+        let p = GlassPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.level = .popUpMenu; p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        p.contentView = NSHostingView(rootView: DialView(dial: dial, app: self))
+        return p
+    }()
+    var outside: Any?
+    @objc func clicked() {
+        if NSApp.currentEvent?.type == .rightMouseDown { closePanel(); showMenu(); return }
+        panel.isVisible ? closePanel() : openPanel()
+    }
+    func showMenu() { item.menu = menu; item.button?.performClick(nil); item.menu = nil }
+    func openPanel() {
+        refresh(); rebuild()
+        guard let b = item.button, let bw = b.window, let v = panel.contentView else { return }
+        let size = v.fittingSize, bar = bw.convertToScreen(b.convert(b.bounds, to: nil))
+        let area = (bw.screen ?? NSScreen.main)?.visibleFrame ?? bar
+        let x = max(area.minX, min(area.maxX - size.width, bar.midX - size.width / 2))
+        panel.setFrame(NSRect(x: x, y: bar.minY - size.height, width: size.width, height: size.height), display: true)
+        panel.alphaValue = 0; panel.makeKeyAndOrderFront(nil)
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.16; panel.animator().alphaValue = 1 }
+        outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.closePanel() }
+    }
+    func closePanel() {
+        if let o = outside { NSEvent.removeMonitor(o); outside = nil }
+        if panel.isVisible { panel.orderOut(nil) }
     }
 
     func rebuild() {
         rebuildBar()
-        let s = readState()
+        let s = readState(), sch = schedule()
+        dial.level = s.level; dial.on = s.on; dial.chip = chip; dial.limit = s.chipMax; dial.theme = min(themeIndex, themes.count - 1)
+        dial.icon = iconIndex; dial.sleepOn = sch.on; dial.sleepAt = String(format: "%02d:%02d", sch.h, sch.m)
+        dial.allowed = "\(s.sims) simulator\(s.sims == 1 ? "" : "s"), \(s.builds) build\(s.builds == 1 ? "" : "s")"
         menu.removeAllItems()
         let t = NSMenuItem(title: "Warmth limit", action: #selector(toggle), keyEquivalent: ""); t.target = self
         t.state = s.on ? .on : .off; menu.addItem(t)
@@ -276,8 +326,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggleCompact() { compact.toggle(); rebuild() }
     @objc func setIcon(_ m: NSMenuItem) { iconIndex = m.representedObject as? Int ?? 0; rebuild() }
     @objc func setTheme(_ m: NSMenuItem) { themeIndex = m.representedObject as? Int ?? 0; rebuild() }
-    @objc func pick(_ m: NSMenuItem) {
-        let v = m.representedObject as? Int ?? 50
+    @objc func pick(_ m: NSMenuItem) { choose(m.representedObject as? Int ?? 50) }
+    func choose(_ v: Int) {
         if v == standbyLevel { startStandby(hours: schedule().hours); return }
         if inStandby { endStandby() }
         _ = run("warmth", ["set", String(v)])
@@ -361,9 +411,88 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
+final class GlassPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) { (NSApp.delegate as? App)?.closePanel() }   // Esc
+}
+
+final class Dial: ObservableObject {
+    @Published var level = 50
+    @Published var on = false
+    @Published var chip = "?"
+    @Published var limit = 65
+    @Published var theme = 0
+    @Published var icon = 0
+    @Published var sleepOn = false
+    @Published var sleepAt = "23:00"
+    @Published var allowed = ""
+}
+
+struct DialView: View {
+    @ObservedObject var dial: Dial
+    let app: App
+    static let effort = ["Sleep": "Night mode, one light job", "Hush": "Almost silent, one job at a time", "Lap": "Comfortable on your legs",
+                         "Design": "Steady work, fans mostly quiet", "Build": "Fast, fans audible", "Forge": "Fastest, fans loud, 2 hours at most"]
+    func gradient(_ theme: Int, _ level: Int) -> LinearGradient {
+        LinearGradient(colors: drift(themes[theme].stops, level).map { Color(nsColor: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+    func mark(_ level: Int, _ size: CGFloat) -> Image {
+        Image(nsImage: icon(dial.icon, level, ink(onAll: drift(themes[dial.theme].stops, level)), size: size))
+    }
+    var mode: Mode? { modes.first { $0.value == dial.level } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                mark(dial.level, 30).frame(width: 52, height: 52).background(gradient(dial.theme, dial.level), in: .rect(cornerRadius: 15))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(dial.on ? (mode?.name ?? "Level \(dial.level)") : "Off").font(.system(size: 19, weight: .bold, design: .rounded))
+                    Text("Chip \(dial.chip)° · limit \(dial.limit)°").font(.system(size: 12, weight: .medium)).foregroundStyle(.primary.opacity(0.8))
+                }
+                Spacer()
+                Toggle("Warmth limit", isOn: Binding(get: { dial.on }, set: { _ in app.toggle() })).toggleStyle(.switch).labelsHidden()
+            }
+            HStack(spacing: 8) {
+                ForEach(modes, id: \.value) { m in
+                    let picked = dial.on && dial.level == m.value
+                    Button { if m.value == standbyLevel { app.closePanel() }; app.choose(m.value) } label: {
+                        VStack(spacing: 5) {
+                            mark(m.value, 24).frame(width: 46, height: 46).background(gradient(dial.theme, m.value), in: .circle)
+                                .overlay(Circle().strokeBorder(.white, lineWidth: picked ? 2.5 : 0))
+                            Text(m.name).font(.system(size: 11, weight: picked ? .bold : .medium, design: .rounded))
+                        }.contentShape(.rect)
+                    }.buttonStyle(.plain).help(m.tip).accessibilityAddTraits(picked ? .isSelected : [])
+                }
+            }
+            Text("\(mode.flatMap { Self.effort[$0.name] } ?? "Custom level"). \(dial.allowed).").font(.system(size: 12)).foregroundStyle(.primary.opacity(0.8))
+            Divider()
+            HStack(spacing: 8) {
+                ForEach(themes.indices, id: \.self) { i in
+                    Button { app.themeIndex = i; app.rebuild() } label: {
+                        Text(themes[i].name).font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color(nsColor: ink(onAll: drift(themes[i].stops, 55)))).frame(maxWidth: .infinity, minHeight: 28)
+                            .background(gradient(i, 55), in: .capsule).overlay(Capsule().strokeBorder(.white, lineWidth: dial.theme == i ? 2 : 0))
+                    }.buttonStyle(.plain)
+                }
+            }
+            HStack {
+                Toggle(isOn: Binding(get: { dial.sleepOn }, set: { _ in app.toggleSchedule() })) {
+                    Text("Sleep at \(dial.sleepAt)").font(.system(size: 12, weight: .medium))
+                }.toggleStyle(.switch).controlSize(.mini)
+                Spacer()
+                Button { app.closePanel(); app.showMenu() } label: { Image(systemName: "ellipsis.circle").font(.system(size: 16)) }
+                    .buttonStyle(.plain).help("All settings").accessibilityLabel("All settings")
+            }
+        }
+        .padding(18).frame(width: 356)
+        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .padding(8)
+    }
+}
+
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // Debug: `WarmthMenu --sheet out.png` draws every icon style in every mode. No menu bar item, nothing changes.
+let sheetTheme = max(0, min(themes.count - 1, UserDefaults.standard.integer(forKey: "theme")))
 func drawSheet(_ path: String) {
     let cw: CGFloat = 78, rh: CGFloat = 34, left: CGFloat = 84, top: CGFloat = 30
     let w = left + cw * CGFloat(modes.count) + 10, h = top + rh * CGFloat(iconStyles.count) + 10, k: CGFloat = 3
@@ -377,8 +506,8 @@ func drawSheet(_ path: String) {
         let y = h - top - rh * CGFloat(i + 1) + 6
         put(n, 14, y + 4, .white)
         for (j, m) in modes.enumerated() {
-            let pill = colour(themes[0].stops, m.value), fg = ink(on: pill), x = left + cw * CGFloat(j)
-            pill.setFill(); NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 52, height: 22), xRadius: 9, yRadius: 9).fill()
+            let cs = drift(themes[sheetTheme].stops, m.value), fg = ink(onAll: cs), x = left + cw * CGFloat(j)
+            NSGradient(colors: cs)?.draw(in: NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 52, height: 22), xRadius: 9, yRadius: 9), angle: -35)
             icon(i, m.value, fg).draw(in: NSRect(x: x + 6, y: y + 4, width: 14, height: 14)); put("56°", x + 23, y + 4, fg)
         }
     }
@@ -394,4 +523,6 @@ if CommandLine.arguments.contains("--tips") {
     exit(0)
 }
 app.delegate = delegate
+// Debug: `WarmthMenu --open` shows the pop-up right away.
+if CommandLine.arguments.contains("--open") { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { delegate.openPanel() } }
 app.run()
