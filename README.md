@@ -30,16 +30,22 @@ swiftc -O WarmthMenu.swift -o WarmthMenu
 
 ## The pill
 
-Settings > Look changes how the menu bar pill looks. The fill follows the level (1-100).
+Settings > Look changes how the menu bar pill looks. The icon fills up with the level (1-100). Pill colour, text colour and opacity are separate, so every mix works, for example Deep dusk with Grey text.
 
 | Setting | Choices |
 | --- | --- |
 | Icon | Ring (default), Gauge, Bars, Dots. The level tiles in the pop-up use the same icon |
-| Pill colour | Graphite (default), Smoked, Deep dusk, Ember, Plum, Mono, Midnight |
+| Pill colour | Graphite (default), Smoked, Deep dusk, Midnight, Ember, Plum: the background only, for the Full pill |
+| Text and icon colour | Grey (default), Soft white, Lilac, Warm, Follows level (the colour changes with the level) |
+| Pill opacity | 40, 60, 80, 100% (default): the background only, for the Full pill. The text stays at full strength |
 | Menu bar pill | Full, Outline, Plain (no background), Icon |
 | Panel colours | Midnight, Prism, Pulse: the colours of the pop-up |
 
-`./WarmthMenu --sheet out.png` draws every colour and icon at every level.
+Plain and Icon get their colour from macOS. Outline uses the text colour; on a light menu bar its text is black.
+
+The old single Pill colour setting is moved to the new ones at the first start. Mono becomes Graphite with Grey text.
+
+`./WarmthMenu --sheet out.png` draws every colour, opacity and icon at every level. `--test-look` checks the move from the old setting.
 
 ## Command line
 

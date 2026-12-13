@@ -54,36 +54,61 @@ func ink(on c: NSColor) -> NSColor {
     return l > 0.3 ? NSColor.black.withAlphaComponent(0.85) : .white
 }
 
-// The menu bar pill. Every look is dark, with no pure white. `lit` and `unlit` are the parts of the icon.
-let pillColours = ["Graphite", "Smoked", "Deep dusk", "Ember", "Plum", "Mono", "Midnight"]
+// The menu bar pill: background, text colour and background opacity are three separate choices, and every mix works.
+// Every background is dark, with no pure white. `unlit` is the empty part of the icon.
+let pillFills = ["Graphite", "Smoked", "Deep dusk", "Midnight", "Ember", "Plum"]
+let pillTexts = ["Grey", "Soft white", "Lilac", "Warm", "Follows level"]
+let pillOpacities = [40, 60, 80, 100]
 struct Pill {
-    var fill: [NSColor], edge: NSColor?, text: NSColor, lit = hex(0xe6dff0), unlit = NSColor.white.withAlphaComponent(0.18)
-    init(_ look: Int, _ level: Int) {
+    var fill: [NSColor], edge: NSColor?, text: NSColor, opacity: CGFloat, unlit = NSColor.white.withAlphaComponent(0.18)
+    init(_ level: Int, fill look: Int = pillFill(), text ink: Int = pillText(), opacity percent: Int = pillOpacity()) {
         // Colours given for level 35, 75 and 100. In between they blend, and below 35 they stay the first one.
         func at(_ a: Int, _ b: Int, _ c: Int) -> NSColor {
             let l = CGFloat(max(35, min(100, level)))
             return (l < 75 ? hex(a).blended(withFraction: (l - 35) / 40, of: hex(b)) : hex(b).blended(withFraction: (l - 75) / 25, of: hex(c))) ?? hex(b)
         }
+        var accent = at(0xa9b4ff, 0xc9a2ff, 0xff8fb0)   // blue, purple, pink. Ember and Plum have their own.
         switch look {
-        case 1: fill = [hex(0x33333c)]; text = hex(0xc8c8d4); edge = .white.withAlphaComponent(0.165)
-        case 2: fill = tile([0x1f2a5c, 0x3a2468, 0x5a2560, 0x7a2850].map(hex), level); text = hex(0xd9d2f0)
-        case 3: fill = [at(0x2e2a2c, 0x3d2a2a, 0x4d2424)]; text = at(0xf0c9a0, 0xffa97a, 0xff7d6b)
-        case 4: fill = [at(0x2b2236, 0x3a2340, 0x4a2342)]; text = at(0xc9b5e8, 0xe3a6e0, 0xff9fc0)
-        case 5: fill = [hex(0x2a2a30)]; text = hex(0xcfcfd8)
-        case 6: // the Midnight panel colours, a little darker
+        case 1: fill = [hex(0x33333c)]; edge = .white.withAlphaComponent(0.165)
+        case 2: fill = tile([0x1f2a5c, 0x3a2468, 0x5a2560, 0x7a2850].map(hex), level)
+        case 3: // the Midnight panel colours, a little darker
             fill = tile(themes[0].stops, level).map { $0.blended(withFraction: 0.24, of: .black) ?? $0 }
-            text = NSColor.white.blended(withFraction: 0.2, of: fill[0]) ?? hex(0xe6dff0)
-        default: // Graphite: only the icon and the number carry colour
-            fill = [hex(0x2c2c34)]; text = at(0xa9b4ff, 0xc9a2ff, 0xff8fb0); edge = .white.withAlphaComponent(0.12); lit = text
+        case 4: fill = [at(0x2e2a2c, 0x3d2a2a, 0x4d2424)]; accent = at(0xf0c9a0, 0xffa97a, 0xff7d6b)
+        case 5: fill = [at(0x2b2236, 0x3a2340, 0x4a2342)]; accent = at(0xc9b5e8, 0xe3a6e0, 0xff9fc0)
+        default: fill = [hex(0x2c2c34)]; edge = .white.withAlphaComponent(0.12)
         }
+        switch ink {
+        case 1: text = hex(0xececf4)
+        case 2: text = hex(0xd9d2f0)
+        case 3: text = hex(0xf0c9a0)
+        case 4: text = accent
+        default: text = hex(0xc8c8d4)
+        }
+        opacity = CGFloat(percent) / 100
     }
+    // The background only. The icon and the number go on top at full strength.
     func draw(_ r: NSRect) {
+        NSGraphicsContext.saveGraphicsState(); defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current?.cgContext.setAlpha(opacity)
         let p = NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9)
         NSGradient(colors: fill.count > 1 ? fill : [fill[0], fill[0]])?.draw(in: p, angle: -35)
         if let edge { let e = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 8.5, yRadius: 8.5); e.lineWidth = 1; edge.setStroke(); e.stroke() }
     }
 }
-func pillColour() -> Int { max(0, min(pillColours.count - 1, UserDefaults.standard.integer(forKey: "pillColour"))) }
+func pillFill() -> Int { max(0, min(pillFills.count - 1, UserDefaults.standard.integer(forKey: "pillFill"))) }
+func pillText() -> Int { max(0, min(pillTexts.count - 1, UserDefaults.standard.integer(forKey: "pillText"))) }
+func pillOpacity() -> Int { let n = UserDefaults.standard.integer(forKey: "pillOpacity"); return pillOpacities.contains(n) ? n : 100 }
+// The old single setting, "pillColour", held the background and the text together:
+// Graphite, Smoked, Deep dusk, Ember, Plum, Mono, Midnight. Each one becomes the closest pair (fill, text).
+func splitLook(_ old: Int) -> (fill: Int, text: Int) {
+    let pairs = [(0, 4), (1, 0), (2, 2), (4, 4), (5, 4), (0, 0), (3, 1)]
+    return pairs[max(0, min(pairs.count - 1, old))]
+}
+// Runs once: only when there is an old choice and no new one. The old key stays, so an older build still works.
+func migrateLook(_ d: UserDefaults) {
+    guard let old = d.object(forKey: "pillColour") as? Int, d.object(forKey: "pillFill") == nil, d.object(forKey: "pillText") == nil else { return }
+    let new = splitLook(old); d.set(new.fill, forKey: "pillFill"); d.set(new.text, forKey: "pillText")
+}
 func pillIcon() -> Int { max(0, min(iconStyles.count - 1, UserDefaults.standard.integer(forKey: "pillIcon"))) }
 
 // Icon styles, 14 pt high (Dots is 20 wide). Each one fills up evenly with the warmth number.
@@ -379,7 +404,7 @@ final class Engine {
 // Saved choices. The views use the same keys with @AppStorage.
 let prefs = UserDefaults.standard
 let detailNames = ["Detailed", "Simple", "Compact"], lookNames = ["Vivid", "Spotlight", "Graphite"], pillNames = ["Full", "Outline", "Plain", "Icon"]
-let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillColour": 0, "pillName": false, "forgeNotify": true, "forgeHours": 2, "safetyActions": false]   // safety actions stay off until the user switches them on
+let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillFill": 0, "pillText": 0, "pillOpacity": 100, "pillName": false, "forgeNotify": true, "forgeHours": 2, "safetyActions": false]   // safety actions stay off until the user switches them on
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -430,11 +455,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let size: CGFloat = 11.5, font = NSFont.systemFont(ofSize: size, weight: .bold)
         let rounded = font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) } ?? font
         drawnDark = darkBar
-        let pill = Pill(pillColour(), s.level), outline = drawnDark ? pill.text : pill.text.blended(withFraction: 0.45, of: .black) ?? .black
+        let pill = Pill(s.level), outline = drawnDark ? pill.text : pill.text.blended(withFraction: 0.45, of: .black) ?? .black
         // Plain and Icon are template images, so macOS colours them like its own icons.
-        let fg = style == 0 ? pill.text : style == 1 && drawnDark ? hex(0xe6dff0) : .black
+        let fg = style == 0 ? pill.text : style == 1 && drawnDark ? pill.text : .black
         let title = NSAttributedString(string: text, attributes: [.font: rounded, .foregroundColor: fg])
-        let mark = icon(pillIcon(), s.level, style == 0 ? pill.lit : fg, unlit: style == 0 ? pill.unlit : nil, size: style == 3 ? 16 : 14)
+        let mark = icon(pillIcon(), s.level, fg, unlit: style == 0 ? pill.unlit : nil, size: style == 3 ? 16 : 14)
         let ts = title.size(), h: CGFloat = 22, w = ceil(mark.size.width) + (style == 3 ? 8 : ceil(ts.width) + 18)
         let image = NSImage(size: NSSize(width: w, height: h), flipped: false) { r in
             if style == 3 { mark.draw(in: NSRect(origin: NSPoint(x: 4, y: 3), size: mark.size)); return true }
@@ -664,7 +689,9 @@ struct SettingsView: View {
     @AppStorage("panelLook") private var panelLook = 0
     @AppStorage("pill") private var pill = 0
     @AppStorage("pillIcon") private var pillIcon = 1
-    @AppStorage("pillColour") private var pillColour = 0
+    @AppStorage("pillFill") private var pillFill = 0
+    @AppStorage("pillText") private var pillText = 0
+    @AppStorage("pillOpacity") private var pillOpacity = 100
     @AppStorage("theme") private var theme = 0
     @AppStorage("pillName") private var pillName = false
     @AppStorage("forgeNotify") private var forgeNotify = true
@@ -689,7 +716,10 @@ struct SettingsView: View {
                 choice("Panel colours", themes.map(\.name), $theme)
                 choice("Menu bar pill", pillNames, $pill)
                 choice("Icon", iconStyles, $pillIcon)
-                Picker("Pill colour", selection: $pillColour) { ForEach(pillColours.indices, id: \.self) { Text(pillColours[$0]).tag($0) } }.disabled(pill > 1)
+                // Outline has no background. Plain and Icon get their colour from macOS.
+                Picker("Pill colour", selection: $pillFill) { ForEach(pillFills.indices, id: \.self) { Text(pillFills[$0]).tag($0) } }.disabled(pill > 0)
+                Picker("Text and icon colour", selection: $pillText) { ForEach(pillTexts.indices, id: \.self) { Text(pillTexts[$0]).tag($0) } }.disabled(pill > 1)
+                Picker("Pill opacity", selection: $pillOpacity) { ForEach(pillOpacities, id: \.self) { Text("\($0)%").tag($0) } }.pickerStyle(.segmented).disabled(pill > 0)
                 Toggle("Show mode name in the menu bar", isOn: $pillName).disabled(pill == 3)
             }
             Section {
@@ -965,11 +995,43 @@ struct PanelSample: View {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+// Debug: `WarmthMenu --test-look` checks the move from the old pill setting and quits. It uses its own settings, not yours. It stands before the defaults, because those count for every suite.
+if CommandLine.arguments.contains("--test-look") {
+    let suite = "local.warmthmenu.testlook", d = UserDefaults(suiteName: suite)!
+    func moved(_ saved: [String: Int]) -> [Int?] {
+        d.removePersistentDomain(forName: suite); for (k, v) in saved { d.set(v, forKey: k) }
+        migrateLook(d); migrateLook(d)
+        return [d.object(forKey: "pillFill") as? Int, d.object(forKey: "pillText") as? Int]
+    }
+    let old = ["Graphite", "Smoked", "Deep dusk", "Ember", "Plum", "Mono", "Midnight"]
+    let want = ["Graphite + Follows level", "Smoked + Grey", "Deep dusk + Lilac", "Ember + Follows level", "Plum + Follows level", "Graphite + Grey", "Midnight + Soft white"]
+    var checks: [(String, Bool)] = old.indices.map { i in
+        let m = moved(["pillColour": i]); return ("\(old[i]) becomes \(want[i])", m[0] != nil && m[1] != nil && "\(pillFills[m[0]!]) + \(pillTexts[m[1]!])" == want[i])
+    }
+    checks.append(("no old choice: nothing saved", moved([:]) == [nil, nil]))
+    checks.append(("a new choice is never replaced", moved(["pillColour": 6, "pillFill": 2, "pillText": 0]) == [2, 0]))
+    var same = true, white = false
+    for l in 1...100 { for f in pillFills.indices { for t in pillTexts.indices {
+        let a = Pill(l, fill: f, text: t, opacity: 100), b = Pill(l, fill: f, text: t, opacity: 40)
+        if a.fill != Pill(l, fill: f, text: 0, opacity: 100).fill || a.text != b.text || a.fill != b.fill { same = false }
+        if t < 4, a.text != Pill(l, fill: 0, text: t, opacity: 100).text { same = false }
+        if a.text == hex(0xffffff) { white = true }
+    } } }
+    checks.append(("all \(pillFills.count * pillTexts.count) mixes: one setting never changes another", same)); checks.append(("no pure white text", !white))
+    d.removePersistentDomain(forName: suite)
+    for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
+    exit(checks.allSatisfy(\.1) ? 0 : 1)
+}
+migrateLook(prefs)   // before the defaults, which would hide a missing choice
 prefs.register(defaults: defaultPrefs)
-// Debug: `WarmthMenu --sheet out.png` draws every pill colour and every icon in every mode. No menu bar item, nothing changes.
+// Debug: `WarmthMenu --sheet out.png` draws every pill colour, text colour, opacity and icon in every mode. No menu bar item, nothing changes.
 func drawSheet(_ path: String) {
-    let rows = pillColours.indices.map { (pillColours[$0], $0, pillIcon()) } + iconStyles.indices.map { (iconStyles[$0], pillColour(), $0) }
-    let cw: CGFloat = 78, rh: CGFloat = 34, left: CGFloat = 84, top: CGFloat = 30
+    let f = pillFill(), t = pillText(), o = pillOpacity(), s = pillIcon()
+    var rows: [(name: String, fill: Int, text: Int, opacity: Int, icon: Int)] = pillFills.indices.map { (pillFills[$0], $0, t, o, s) }
+    rows += pillTexts.indices.map { (pillTexts[$0], f, $0, o, s) }
+    rows += pillOpacities.map { ("\($0)%", f, t, $0, s) }
+    rows += iconStyles.indices.map { (iconStyles[$0], f, t, o, $0) }
+    let cw: CGFloat = 78, rh: CGFloat = 34, left: CGFloat = 100, top: CGFloat = 30
     let w = left + cw * CGFloat(modes.count) + 10, h = top + rh * CGFloat(rows.count) + 10, k: CGFloat = 3
     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(w * k), pixelsHigh: Int(h * k), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
     rep.size = NSSize(width: w, height: h)
@@ -979,9 +1041,9 @@ func drawSheet(_ path: String) {
     for (j, m) in modes.enumerated() { put(m.name, left + cw * CGFloat(j) + 6, h - 24, .lightGray) }
     for (i, row) in rows.enumerated() {
         let y = h - top - rh * CGFloat(i + 1) + 6
-        put(row.0, 14, y + 4, .lightGray)
+        put(row.name, 14, y + 4, .lightGray)
         for (j, m) in modes.enumerated() {
-            let p = Pill(row.1, m.value), mark = icon(row.2, m.value, p.lit, unlit: p.unlit), x = left + cw * CGFloat(j)
+            let p = Pill(m.value, fill: row.fill, text: row.text, opacity: row.opacity), mark = icon(row.icon, m.value, p.text, unlit: p.unlit), x = left + cw * CGFloat(j)
             p.draw(NSRect(x: x, y: y, width: mark.size.width + 42, height: 22))
             mark.draw(in: NSRect(origin: NSPoint(x: x + 7, y: y + 4), size: mark.size)); put("56°", x + 11 + mark.size.width, y + 4, p.text)
         }
