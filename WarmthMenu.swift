@@ -55,7 +55,7 @@ func ink(on c: NSColor) -> NSColor {
 }
 
 // Icon styles, all drawn in a 14 pt box. Each one fills up as the warmth number rises.
-let flatMoon = 8   // the moon in one colour with a thin ring: level tiles, Outline, Mono and Icon only
+let flatMoon = 8   // the moon in one colour with a thin ring: level tiles, Outline, Mono and Icon
 let iconStyles = ["Circle", "Arc", "Ripple", "Tide", "Moon", "Sun", "Orbit", "Pie"]
 func icon(_ style: Int, _ level: Int, _ ink: NSColor, size: CGFloat = 14) -> NSImage {
     NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
@@ -149,7 +149,7 @@ func readLimits() -> [Int: Limits] {
 
 // Saved choices. The views use the same keys with @AppStorage.
 let prefs = UserDefaults.standard
-let detailNames = ["Detailed", "Simple", "Compact"], pillNames = ["Colour", "Outline", "Mono", "Icon only"]
+let detailNames = ["Detailed", "Simple", "Compact"], pillNames = ["Full", "Outline", "Mono", "Icon"]
 let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "pill": 0, "theme": 0, "icon": 4, "pillName": false, "forgeNotify": true, "forgeHours": 2]
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -203,7 +203,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let rounded = font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) } ?? font
         let colours = tile(themeStops(), s.level)
         drawnDark = darkBar
-        // Mono and icon only are template images, so macOS colours them like its own icons.
+        // Mono and Icon are template images, so macOS colours them like its own icons.
         let fg = style == 0 ? ink(onAll: colours) : style == 1 && drawnDark ? .white : .black
         let title = NSAttributedString(string: text, attributes: [.font: rounded, .foregroundColor: fg])
         let mark = icon(style != 0 && iconIndex == 4 ? flatMoon : iconIndex, s.level, fg, size: style == 3 ? 16 : 14)
@@ -441,7 +441,7 @@ struct SettingsView: View {
                 Toggle("Start at login", isOn: Binding(get: { login }, set: {
                     _ = run("install-login-item.sh", $0 ? [] : ["--off"]); login = FileManager.default.fileExists(atPath: Self.loginFile)
                 }))
-                choice("Appearance", ["Follow Mac", "Dark", "Light"], $appearance)
+                choice("Appearance", ["Default", "Dark", "Light"], $appearance)
             }
             Section("Pop-up and menu bar") {
                 choice("Panel detail", detailNames, $detail)
