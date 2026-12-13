@@ -8,7 +8,7 @@ The limit is advice for your own scripts: it does not throttle the Mac by itself
 
 | File | What it does |
 | --- | --- |
-| `WarmthMenu.swift` | Menu bar app. Left click: glass pop-up with the power levels. Right click: full menu |
+| `WarmthMenu.swift` | Menu bar app. Left click: glass pop-up with the power levels. Gear: settings and your own schedule. Right click: full menu |
 | `warmth` | Sets the warmth level (1-100) and answers "may a heavy job start?" |
 | `heat-check` | One short report: temperature, load, memory, simulators, verdict |
 | `sensors.swift` | Reads the temperature sensors |
@@ -34,7 +34,7 @@ swiftc -O WarmthMenu.swift -o WarmthMenu
 
 ## Good to know
 
-- Temperatures and brightness use private Apple calls, so a macOS update may break them.
+- Temperatures use private Apple calls, so a macOS update may break them.
 - Settings are plain text files in your home folder, named `.nook-warmth-*`.
 
 ## Contributing

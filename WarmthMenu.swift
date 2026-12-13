@@ -7,16 +7,12 @@ import SwiftUI
 let dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
 let home = NSHomeDirectory()
 let levelFile = home + "/.nook-warmth-level"
-let standbyFile = home + "/.nook-warmth-standby"      // lines: prevLevel, prevScreen, prevKeys, startEpoch, endEpoch
-let scheduleFile = home + "/.nook-warmth-schedule"     // lines: enabled, startHour, startMinute, hours
-let lastEndFile = home + "/.nook-warmth-last-end"       // epoch when Sleep last ended, for any reason
 let maxSinceFile = home + "/.nook-warmth-max-since"
 let maxSeconds: TimeInterval = 2 * 3600
-let standbyLevel = 5
 
 struct Mode { let name: String; let value: Int; let tip: String }
 let modes: [Mode] = [
-    Mode(name: "Sleep", value: 5, tip: "Night mode. Screen and keyboard light go to 0, chip up to 43°C, one light job. Press any key or click to wake. Ends by itself at the end time you set."),
+    Mode(name: "Sleep", value: 5, tip: "The coolest level, good for the night. Chip up to 43°C, one light job. Your screen and Mac stay as they are."),
     Mode(name: "Hush", value: 15, tip: "Almost silent and cool. Chip up to 48°C. One job at a time. Fine all day."),
     Mode(name: "Lap", value: 35, tip: "Case stays comfortable on your legs. Chip up to 58°C. One simulator and one build."),
     Mode(name: "Design", value: 55, tip: "Steady work with 2 simulators. Chip up to 68°C. Fine all day, fans mostly quiet."),
@@ -126,41 +122,6 @@ func readState() -> (level: Int, on: Bool, chipMax: Int, sims: Int, builds: Int,
     return (v["level"] ?? 50, (v["enabled"] ?? 0) == 1, v["max_chip_c"] ?? 65, v["max_simulators"] ?? 2, v["max_builds"] ?? 1, v["max_threads"] ?? 3)
 }
 
-// ---- Brightness (private Apple calls, may break after a macOS update) ----
-enum Brightness {
-    static let ds = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY)
-    static func screen() -> Float? {
-        guard let h = ds, let s = dlsym(h, "DisplayServicesGetBrightness") else { return nil }
-        typealias F = @convention(c) (UInt32, UnsafeMutablePointer<Float>) -> Int32
-        var v: Float = 0
-        return unsafeBitCast(s, to: F.self)(CGMainDisplayID(), &v) == 0 ? v : nil
-    }
-    static func setScreen(_ v: Float) -> Bool {
-        guard let h = ds, let s = dlsym(h, "DisplayServicesSetBrightness") else { return false }
-        typealias F = @convention(c) (UInt32, Float) -> Int32
-        return unsafeBitCast(s, to: F.self)(CGMainDisplayID(), v) == 0
-    }
-    static var kb: AnyObject? = {
-        _ = dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY)
-        return (NSClassFromString("KBCBrightnessClient") as? NSObject.Type)?.init()
-            ?? (NSClassFromString("KeyboardBrightnessClient") as? NSObject.Type)?.init()
-    }()
-    static func keys() -> Float? {
-        guard let c = kb else { return nil }
-        let sel = NSSelectorFromString("brightnessForKeyboard:")
-        guard c.responds(to: sel), let imp = c.method(for: sel) else { return nil }
-        typealias F = @convention(c) (AnyObject, Selector, UInt64) -> Float
-        return unsafeBitCast(imp, to: F.self)(c, sel, 1)
-    }
-    static func setKeys(_ v: Float) -> Bool {
-        guard let c = kb else { return false }
-        let sel = NSSelectorFromString("setBrightness:forKeyboard:")
-        guard c.responds(to: sel), let imp = c.method(for: sel) else { return false }
-        typealias F = @convention(c) (AnyObject, Selector, Float, UInt64) -> Bool
-        return unsafeBitCast(imp, to: F.self)(c, sel, v, 1)
-    }
-}
-
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
@@ -169,8 +130,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var compact: Bool { get { UserDefaults.standard.object(forKey: "compact") as? Bool ?? true } set { UserDefaults.standard.set(newValue, forKey: "compact") } }
     var iconIndex: Int { get { max(0, min(iconStyles.count - 1, UserDefaults.standard.integer(forKey: "icon"))) } set { UserDefaults.standard.set(newValue, forKey: "icon") } }
     var themeIndex: Int { get { UserDefaults.standard.integer(forKey: "theme") } set { UserDefaults.standard.set(newValue, forKey: "theme") } }
-    var inStandby: Bool { FileManager.default.fileExists(atPath: standbyFile) }
-    var brightnessNote = ""
 
     func applicationDidFinishLaunching(_ n: Notification) {
         menu.delegate = self
@@ -178,11 +137,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         refresh()
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.tick() }
-        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.watchWake() }
     }
     func menuWillOpen(_ m: NSMenu) { refresh() }
 
-    func tick() { refresh(); checkMaxTimer(); checkSchedule(); checkStandbyEnd() }
+    func tick() { refresh(); checkMaxTimer(); checkPlan() }
     func refresh() {
         DispatchQueue.global().async {
             var c = "?", t = "unknown"
@@ -226,7 +184,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         b.setAccessibilityLabel("Warmth \(mode?.name ?? String(s.level)), chip \(chip) degrees")
     }
 
-    // ---- Glass pop-up: left click. The full menu stays on right click and on the … button. ----
+    // ---- Glass pop-up: left click. The full menu stays on right click, settings are behind the gear. ----
     let dial = Dial()
     lazy var panel: GlassPanel = {
         let p = GlassPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -259,9 +217,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func rebuild() {
         rebuildBar()
-        let s = readState(), sch = schedule()
+        let s = readState(), pl = plan
         dial.level = s.level; dial.on = s.on; dial.chip = chip; dial.limit = s.chipMax; dial.theme = min(themeIndex, themes.count - 1)
-        dial.icon = iconIndex; dial.sleepOn = sch.on; dial.sleepAt = String(format: "%02d:%02d", sch.h, sch.m)
+        dial.icon = iconIndex; dial.compact = compact; dial.planOn = pl.on; dial.planCount = pl.items.filter(\.on).count
         dial.allowed = "\(s.sims) simulator\(s.sims == 1 ? "" : "s"), \(s.builds) build\(s.builds == 1 ? "" : "s")"
         menu.removeAllItems()
         let t = NSMenuItem(title: "Warmth limit", action: #selector(toggle), keyEquivalent: ""); t.target = self
@@ -270,28 +228,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for m in modes.reversed() {
             let mi = NSMenuItem(title: "\(m.name)  (\(m.value))", action: #selector(pick(_:)), keyEquivalent: "")
             mi.target = self; mi.representedObject = m.value; mi.toolTip = m.tip
-            mi.state = (s.on && s.level == m.value && (m.value != standbyLevel || inStandby)) ? .on : .off
+            mi.state = (s.on && s.level == m.value) ? .on : .off
             menu.addItem(mi)
         }
         menu.addItem(.separator())
-        // Sleep schedule
-        let sc = schedule()
-        let sm = NSMenu()
-        let en = NSMenuItem(title: "Start automatically", action: #selector(toggleSchedule), keyEquivalent: ""); en.target = self; en.state = sc.on ? .on : .off; sm.addItem(en)
-        for (label, h, mn) in [("21:00", 21, 0), ("22:00", 22, 0), ("23:00", 23, 0), ("00:00", 0, 0), ("01:00", 1, 0)] {
-            let i = NSMenuItem(title: "Starts at " + label, action: #selector(setStart(_:)), keyEquivalent: ""); i.target = self
-            i.representedObject = [h, mn]; i.state = (sc.h == h && sc.m == mn) ? .on : .off; sm.addItem(i)
-        }
-        sm.addItem(.separator())
-        for hrs in [6, 7, 8, 9, 10] {
-            let i = NSMenuItem(title: "Lasts \(hrs) hours", action: #selector(setHours(_:)), keyEquivalent: ""); i.target = self
-            i.representedObject = hrs; i.state = sc.hours == hrs ? .on : .off; sm.addItem(i)
-        }
-        let sched = NSMenuItem(title: "Sleep schedule: \(sc.on ? String(format: "%02d:%02d, %d h", sc.h, sc.m, sc.hours) : "off")", action: nil, keyEquivalent: "")
-        sched.submenu = sm; menu.addItem(sched)
-        if inStandby {
-            let off = NSMenuItem(title: "Turn off Sleep now", action: #selector(endStandby), keyEquivalent: ""); off.target = self; menu.addItem(off)
-        }
+        let st = NSMenuItem(title: "Settings and schedule…", action: #selector(openSettings), keyEquivalent: ","); st.target = self; menu.addItem(st)
         // Look
         let look = NSMenu()
         let cp = NSMenuItem(title: "Compact pill", action: #selector(toggleCompact), keyEquivalent: ""); cp.target = self; cp.state = compact ? .on : .off
@@ -315,7 +256,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Now: chip \(chip)°C, thermal \(thermal)", action: nil, keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Allowed: \(s.threads) threads, \(s.sims) simulators, \(s.builds) builds", action: nil, keyEquivalent: ""))
-        if !brightnessNote.isEmpty { menu.addItem(NSMenuItem(title: brightnessNote, action: nil, keyEquivalent: "")) }
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
@@ -328,8 +268,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func setTheme(_ m: NSMenuItem) { themeIndex = m.representedObject as? Int ?? 0; rebuild() }
     @objc func pick(_ m: NSMenuItem) { choose(m.representedObject as? Int ?? 50) }
     func choose(_ v: Int) {
-        if v == standbyLevel { startStandby(hours: schedule().hours); return }
-        if inStandby { endStandby() }
         _ = run("warmth", ["set", String(v)])
         if v == 100 { try? String(Date().timeIntervalSince1970).write(toFile: maxSinceFile, atomically: true, encoding: .utf8) }
         rebuild()
@@ -346,68 +284,98 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         n.arguments = ["-e", "display notification \"\(text)\" with title \"Warmth\""]; try? n.run()
     }
 
-    // ---- Sleep (standby) ----
-    func schedule() -> (on: Bool, h: Int, m: Int, hours: Int) {
-        let l = lines(scheduleFile).compactMap { Int($0) }
-        return l.count == 4 ? (l[0] == 1, l[1], l[2], l[3]) : (false, 23, 0, 8)
+    // ---- Schedule: your own list of "at this time, switch to this level" ----
+    var plan: Plan {
+        get { UserDefaults.standard.data(forKey: "plan").flatMap { try? JSONDecoder().decode(Plan.self, from: $0) } ?? Plan() }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "plan"); rebuild() }
     }
-    func saveSchedule(_ on: Bool, _ h: Int, _ m: Int, _ hours: Int) {
-        try? "\(on ? 1 : 0)\n\(h)\n\(m)\n\(hours)\n".write(toFile: scheduleFile, atomically: true, encoding: .utf8)
+    var lastPlanCheck = Date()
+    // Runs every 10 seconds. If the Mac was asleep at the set time, the newest missed step is used on wake.
+    func checkPlan() {
+        let now = Date(), from = lastPlanCheck, p = plan; lastPlanCheck = now
+        guard p.on, readState().on, let v = p.due(after: from, upTo: now), v != readState().level else { return }
+        choose(v)
+        notify("Schedule: switched to \(modes.first { $0.value == v }?.name ?? String(v)).")
     }
-    @objc func toggleSchedule() { let s = schedule(); saveSchedule(!s.on, s.h, s.m, s.hours); rebuild() }
-    @objc func setStart(_ m: NSMenuItem) { let a = m.representedObject as? [Int] ?? [23, 0]; let s = schedule(); saveSchedule(s.on, a[0], a[1], s.hours); rebuild() }
-    @objc func setHours(_ m: NSMenuItem) { let s = schedule(); saveSchedule(s.on, s.h, s.m, m.representedObject as? Int ?? 8); rebuild() }
+    lazy var settings: NSWindow = {
+        let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(dial: dial, app: self)))
+        w.title = "Warmth settings"; w.styleMask = [.titled, .closable]; w.isReleasedWhenClosed = false; w.center(); return w
+    }()
+    @objc func openSettings() { closePanel(); NSApp.activate(); settings.makeKeyAndOrderFront(nil) }
+}
 
-    func startStandby(hours: Int) {
-        if inStandby { return }
-        let s = readState()
-        let screen = Brightness.screen() ?? -1, keys = Brightness.keys() ?? -1
-        let now = Date().timeIntervalSince1970
-        let end = now + Double(min(hours, 12)) * 3600
-        let prev = (s.on && s.level != standbyLevel) ? s.level : 55
-        try? "\(prev)\n\(screen)\n\(keys)\n\(now)\n\(end)\n".write(toFile: standbyFile, atomically: true, encoding: .utf8)
-        _ = run("warmth", ["set", String(standbyLevel)])
-        let okScreen = Brightness.setScreen(0), okKeys = Brightness.setKeys(0)
-        brightnessNote = (okScreen && okKeys) ? "" : "Sleep: could not dim " + [okScreen ? nil : "screen", okKeys ? nil : "keyboard"].compactMap { $0 }.joined(separator: " and ")
-        rebuild()
+struct PlanItem: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var on = true
+    var minute = 23 * 60            // minutes after midnight
+    var level = 5
+    var days: Set<Int> = Set(1...7)   // Calendar weekdays, 1 = Sunday
+}
+struct Plan: Codable, Equatable {
+    var on = false
+    var items: [PlanItem] = []
+    // Level of the newest step with a time in (after, upTo], looking back one day at most.
+    func due(after: Date, upTo now: Date, _ cal: Calendar = .current) -> Int? {
+        var best: (Date, Int)?
+        for i in items where i.on {
+            for back in 0...1 {
+                guard let day = cal.date(byAdding: .day, value: -back, to: now), i.days.contains(cal.component(.weekday, from: day)),
+                      let t = cal.date(bySettingHour: i.minute / 60, minute: i.minute % 60, second: 0, of: day),
+                      t > after, t <= now, best.map({ t > $0.0 }) ?? true else { continue }
+                best = (t, i.level)
+            }
+        }
+        return best?.1
     }
-    @objc func endStandby() {
-        try? "\(Date().timeIntervalSince1970)\n".write(toFile: lastEndFile, atomically: true, encoding: .utf8)
-        let l = lines(standbyFile)
-        guard l.count >= 5 else { try? FileManager.default.removeItem(atPath: standbyFile); return }
-        let prev = Int(l[0]) ?? 55, screen = Float(l[1]) ?? -1, keys = Float(l[2]) ?? -1
-        try? FileManager.default.removeItem(atPath: standbyFile)
-        _ = Brightness.setScreen(screen >= 0 ? screen : 0.5)
-        if keys >= 0 { _ = Brightness.setKeys(keys) }
-        _ = run("warmth", ["set", String(prev)])
-        brightnessNote = ""
-        rebuild()
+}
+
+struct SettingsView: View {
+    @ObservedObject var dial: Dial
+    let app: App
+    @State private var plan = Plan()
+    func time(_ m: Binding<Int>) -> Binding<Date> {
+        Binding(get: { Calendar.current.date(bySettingHour: m.wrappedValue / 60, minute: m.wrappedValue % 60, second: 0, of: Date()) ?? Date() },
+                set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); m.wrappedValue = (c.hour ?? 0) * 60 + (c.minute ?? 0) })
     }
-    func checkStandbyEnd() {
-        let l = lines(standbyFile)
-        if l.count >= 5, let end = Double(l[4]), Date().timeIntervalSince1970 > end { endStandby() }
-    }
-    func checkSchedule() {
-        let s = schedule()
-        guard s.on, !inStandby else { return }
-        let now = Date()
-        let c = Calendar.current.dateComponents([.hour, .minute], from: now)
-        let nowMin = (c.hour ?? 0) * 60 + (c.minute ?? 0), startMin = s.h * 60 + s.m
-        // Start only in the first 2 minutes after the start time.
-        guard nowMin >= startMin && nowMin < startMin + 2 else { return }
-        // If Sleep already ended since this start time, the user woke it: do not start it again.
-        guard let start = Calendar.current.date(bySettingHour: s.h, minute: s.m, second: 0, of: now) else { return }
-        if let last = lines(lastEndFile).first.flatMap({ Double($0) }), last >= start.timeIntervalSince1970 { return }
-        startStandby(hours: s.hours)
-    }
-    // Any key press or click ends Sleep. Mouse movement does not count.
-    var wakeArmedAt = Date.distantFuture
-    func watchWake() {
-        guard inStandby else { wakeArmedAt = .distantFuture; return }
-        if wakeArmedAt == .distantFuture { wakeArmedAt = Date().addingTimeInterval(2) }  // ignore input right at start
-        guard Date() > wakeArmedAt else { return }
-        let types: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]
-        for t in types where CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: t) < 0.6 { endStandby(); return }
+    var week: [Int] { (0..<7).map { (Calendar.current.firstWeekday - 1 + $0) % 7 + 1 } }
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Use my schedule", isOn: $plan.on)
+                ForEach($plan.items) { $i in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            DatePicker("Time", selection: time($i.minute), displayedComponents: .hourAndMinute).labelsHidden()
+                            Picker("Level", selection: $i.level) { ForEach(modes, id: \.value) { Text($0.name).tag($0.value) } }.labelsHidden().frame(width: 110)
+                            Spacer()
+                            Toggle("On", isOn: $i.on).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            Button { plan.items.removeAll { $0.id == i.id } } label: { Image(systemName: "trash") }.buttonStyle(.borderless).accessibilityLabel("Delete step")
+                        }
+                        HStack(spacing: 6) {
+                            ForEach(week, id: \.self) { d in
+                                let on = i.days.contains(d)
+                                Button { if on { i.days.remove(d) } else { i.days.insert(d) } } label: {
+                                    Text(Calendar.current.veryShortWeekdaySymbols[d - 1]).font(.system(size: 11, weight: .bold)).frame(width: 26, height: 26)
+                                        .foregroundStyle(on ? Color.white : Color.primary).background(on ? Color.accentColor : Color.primary.opacity(0.1), in: .circle)
+                                }.buttonStyle(.plain).accessibilityLabel(Calendar.current.weekdaySymbols[d - 1]).accessibilityAddTraits(on ? .isSelected : [])
+                            }
+                        }
+                    }.opacity(plan.on && i.on ? 1 : 0.55).padding(.vertical, 2)
+                }
+                Button("Add a step", systemImage: "plus") {
+                    let first = plan.items.isEmpty
+                    plan.items.append(PlanItem(minute: first ? 23 * 60 : 8 * 60, level: first ? 5 : 55)); if first { plan.on = true }
+                }
+            } header: { Text("Schedule") } footer: { Text("At each time the Mac switches to that power level and stays there until the next step, or until you pick another one. It only runs while the warmth limit is on.") }
+            Section("Look") {
+                Picker("Colours", selection: Binding(get: { dial.theme }, set: { app.themeIndex = $0; app.rebuild() })) { ForEach(themes.indices, id: \.self) { Text(themes[$0].name).tag($0) } }
+                Picker("Icon", selection: Binding(get: { dial.icon }, set: { app.iconIndex = $0; app.rebuild() })) { ForEach(iconStyles.indices, id: \.self) { Text(iconStyles[$0]).tag($0) } }
+                Toggle("Compact: only icon and temperature", isOn: Binding(get: { dial.compact }, set: { _ in app.toggleCompact() }))
+            }
+        }
+        .formStyle(.grouped).frame(width: 440, height: 520)
+        .onAppear { plan = app.plan }
+        .onChange(of: plan) { _, new in if new != app.plan { app.plan = new } }
     }
 }
 
@@ -423,15 +391,16 @@ final class Dial: ObservableObject {
     @Published var limit = 65
     @Published var theme = 0
     @Published var icon = 0
-    @Published var sleepOn = false
-    @Published var sleepAt = "23:00"
+    @Published var planOn = false
+    @Published var planCount = 0
+    @Published var compact = true
     @Published var allowed = ""
 }
 
 struct DialView: View {
     @ObservedObject var dial: Dial
     let app: App
-    static let effort = ["Sleep": "Night mode, one light job", "Hush": "Almost silent, one job at a time", "Lap": "Comfortable on your legs",
+    static let effort = ["Sleep": "Coolest, one light job", "Hush": "Almost silent, one job at a time", "Lap": "Comfortable on your legs",
                          "Design": "Steady work, fans mostly quiet", "Build": "Fast, fans audible", "Forge": "Fastest, fans loud, 2 hours at most"]
     func gradient(_ theme: Int, _ level: Int) -> LinearGradient {
         LinearGradient(colors: drift(themes[theme].stops, level).map { Color(nsColor: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -454,7 +423,7 @@ struct DialView: View {
             HStack(spacing: 8) {
                 ForEach(modes, id: \.value) { m in
                     let picked = dial.on && dial.level == m.value
-                    Button { if m.value == standbyLevel { app.closePanel() }; app.choose(m.value) } label: {
+                    Button { app.choose(m.value) } label: {
                         VStack(spacing: 5) {
                             mark(m.value, 24).frame(width: 46, height: 46).background(gradient(dial.theme, m.value), in: .circle)
                                 .overlay(Circle().strokeBorder(.white, lineWidth: picked ? 2.5 : 0))
@@ -475,12 +444,11 @@ struct DialView: View {
                 }
             }
             HStack {
-                Toggle(isOn: Binding(get: { dial.sleepOn }, set: { _ in app.toggleSchedule() })) {
-                    Text("Sleep at \(dial.sleepAt)").font(.system(size: 12, weight: .medium))
-                }.toggleStyle(.switch).controlSize(.mini)
+                Image(systemName: "calendar.badge.clock").font(.system(size: 13))
+                Text(dial.planOn && dial.planCount > 0 ? "Schedule on, \(dial.planCount) step\(dial.planCount == 1 ? "" : "s")" : "Schedule off").font(.system(size: 12, weight: .medium))
                 Spacer()
-                Button { app.closePanel(); app.showMenu() } label: { Image(systemName: "ellipsis.circle").font(.system(size: 16)) }
-                    .buttonStyle(.plain).help("All settings").accessibilityLabel("All settings")
+                Button { app.openSettings() } label: { Image(systemName: "gearshape.fill").font(.system(size: 16)) }
+                    .buttonStyle(.plain).help("Settings and schedule").accessibilityLabel("Settings and schedule")
             }
         }
         .padding(18).frame(width: 356)
@@ -515,6 +483,22 @@ func drawSheet(_ path: String) {
     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
 }
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--sheet" { drawSheet(CommandLine.arguments[2]); exit(0) }
+// Debug: `WarmthMenu --test-plan` checks the schedule rules and quits.
+if CommandLine.arguments.contains("--test-plan") {
+    var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
+    func d(_ day: Int, _ h: Int, _ m: Int, _ s: Int = 0) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: day, hour: h, minute: m, second: s))! }
+    let p = Plan(on: true, items: [PlanItem(minute: 23 * 60, level: 5), PlanItem(minute: 8 * 60, level: 55, days: [2, 3, 4, 5, 6]), PlanItem(on: false, minute: 600, level: 100)])
+    let checks: [(String, Int?, Int?)] = [   // 13 Dec 2026 is a Sunday
+        ("fires at its time", p.due(after: d(13, 22, 59, 55), upTo: d(13, 23, 0, 5), cal), 5),
+        ("fires once", p.due(after: d(13, 23, 0, 5), upTo: d(13, 23, 0, 15), cal), nil),
+        ("skips a day that is off", p.due(after: d(13, 7, 59, 55), upTo: d(13, 8, 0, 5), cal), nil),
+        ("weekday fires", p.due(after: d(14, 7, 59, 55), upTo: d(14, 8, 0, 5), cal), 55),
+        ("after sleep the newest step wins", p.due(after: d(13, 22, 0), upTo: d(14, 9, 0), cal), 55),
+        ("missed before midnight", p.due(after: d(13, 22, 0), upTo: d(14, 1, 0), cal), 5),
+        ("switched off step", p.due(after: d(14, 9, 59), upTo: d(14, 10, 1), cal), nil)]
+    for c in checks { print(c.1 == c.2 ? "ok  " : "FAIL", c.0) }
+    exit(checks.allSatisfy { $0.1 == $0.2 } ? 0 : 1)
+}
 let delegate = App()
 // Debug: `WarmthMenu --tips` prints the hover tips on the real menu items and quits.
 if CommandLine.arguments.contains("--tips") {
@@ -525,4 +509,5 @@ if CommandLine.arguments.contains("--tips") {
 app.delegate = delegate
 // Debug: `WarmthMenu --open` shows the pop-up right away.
 if CommandLine.arguments.contains("--open") { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { delegate.openPanel() } }
+if CommandLine.arguments.contains("--settings") { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { delegate.openSettings() } }
 app.run()
