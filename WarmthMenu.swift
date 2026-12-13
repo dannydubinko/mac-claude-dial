@@ -669,6 +669,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // The pop-up and the menu cost nothing while they are closed: they are filled when they open.
     func rebuild() {
         rebuildBar()
+        if outside == nil, windows["Warmth Settings"]?.isVisible == true { updateDial() }   // for the main panel preview
         if outside != nil { updateDial(); DispatchQueue.main.async { if self.outside != nil { self.placePanel() } } }   // open now. Asking the panel itself would create it.
         for w in windows.values where w.appearance != look { w.appearance = look }
         if menuOpen { rebuildMenu() }
@@ -798,7 +799,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }()
         w.appearance = look; NSApp.activate(); w.makeKeyAndOrderFront(nil)
     }
-    @objc func openSettings() { show("Warmth Settings", SettingsView(app: self)) }
+    @objc func openSettings() { updateDial(); show("Warmth Settings", SettingsView(app: self)) }
     func openLimits() { dial.limits = readLimits(); show("Level Limits", LimitsView(dial: dial, app: self)) }
     func openSchedule() { show("Schedule", ScheduleView(app: self)) }
 }
@@ -885,6 +886,9 @@ final class BarCopy: ObservableObject {
     @Published var image: NSImage?
     @Published var dark = true
 }
+func wallpaper(_ dark: Bool) -> LinearGradient {
+    LinearGradient(colors: (dark ? [0x1c2440, 0x39244f] : [0xdfe8f5, 0xf1e3ea]).map { Color(nsColor: hex($0)) }, startPoint: .leading, endPoint: .trailing)
+}
 struct BarStrip: View {
     @ObservedObject var copy: BarCopy
     var body: some View {
@@ -899,8 +903,24 @@ struct BarStrip: View {
         }
         .font(.system(size: 13, weight: .medium)).foregroundStyle(copy.dark ? .white : .black)
         .padding(.horizontal, 13).frame(height: 34)
-        .background(LinearGradient(colors: (copy.dark ? [0x1c2440, 0x39244f] : [0xdfe8f5, 0xf1e3ea]).map { Color(nsColor: hex($0)) }, startPoint: .leading, endPoint: .trailing))
+        .background(wallpaper(copy.dark))
         .accessibilityElement(children: .ignore).accessibilityLabel("Example of the menu bar pill")
+    }
+}
+
+// The example on the Main panel tab: the real panel at 62% of its size. Clicks and keys do nothing here.
+struct PanelPreview: View {
+    @ObservedObject var copy: BarCopy
+    let app: App
+    @State private var size = CGSize(width: 356, height: 352)
+    let scale: CGFloat = 0.62
+    var body: some View {
+        DialView(dial: app.dial, app: app, live: false).fixedSize().onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .scaleEffect(scale, anchor: .topLeading).frame(width: size.width * scale, height: size.height * scale, alignment: .topLeading)
+            .allowsHitTesting(false)
+            .padding(.vertical, 7).frame(maxWidth: .infinity)
+            .background(wallpaper(copy.dark), in: .rect(cornerRadius: 12))
+            .accessibilityElement(children: .ignore).accessibilityLabel("Example of the main panel")
     }
 }
 
@@ -930,6 +950,7 @@ struct SettingsView: View {
         // One tab for what you see in the menu bar, one for what opens after a click on it, one for the rest.
         Picker("Settings for", selection: $tab) { Text("Menu bar icon").tag(0); Text("Main panel").tag(1); Text("General").tag(2) }
             .pickerStyle(.segmented).labelsHidden().controlSize(.large).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8).zIndex(1)
+        if tab == 1 { PanelPreview(copy: app.copy, app: app).padding(.horizontal, 20).padding(.bottom, 12) }
         Form {
             if tab == 0 {
                 // The icon style shows in the main panel too, so its row says so.
@@ -1156,6 +1177,7 @@ final class Dial: ObservableObject {
 struct DialView: View {
     @ObservedObject var dial: Dial
     let app: App
+    var live = true   // false: only an example, the buttons do nothing
     @AppStorage("theme") private var theme = 0
     @AppStorage("detail") private var detail = 0
     @AppStorage("panelLook") private var panelLook = 0   // 0 Vivid, 1 Spotlight, 2 Graphite
@@ -1163,13 +1185,13 @@ struct DialView: View {
     var name: String { dial.on ? modeName(dial.level) : "Off" }
     var over: Bool { dial.on && (dial.chip ?? 0) > dial.now.chip }
     var power: some View {
-        Toggle("Warmth limit", isOn: Binding(get: { dial.on }, set: { _ in app.toggle() })).toggleStyle(.switch).tint(.green).labelsHidden()
+        Toggle("Warmth limit", isOn: Binding(get: { dial.on }, set: { _ in if live { app.toggle() } })).toggleStyle(.switch).tint(.green).labelsHidden()
     }
     var strip: some View {
         HStack(spacing: 0) {
             ForEach(modes, id: \.value) { m in
                 let picked = dial.on && dial.level == m.value
-                Button { app.choose(m.value) } label: {
+                Button { if live { app.choose(m.value) } } label: {
                     VStack(spacing: 5) {
                         Tile(level: m.value, size: 42, grey: panelLook == 2 || (panelLook == 1 && !picked), picked: picked).overlay(RoundedRectangle(cornerRadius: 15).stroke(.primary, lineWidth: picked ? 2 : 0).padding(-2))
                         Text(m.name).font(.system(size: 11, weight: picked ? .bold : .medium, design: .rounded))
@@ -1187,7 +1209,7 @@ struct DialView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
                 ForEach(durations, id: \.self) { d in
                     let on = dial.on && dial.picked == d
-                    Button { app.stay(d) } label: {
+                    Button { if live { app.stay(d) } } label: {
                         Text(durationName(d)).font(.system(size: 12, weight: on ? .bold : .medium, design: .rounded)).frame(maxWidth: .infinity, minHeight: 26)
                             .foregroundStyle(on ? (scheme == .dark ? Color.black : .white) : .primary)
                             .background(on ? solid : Color.primary.opacity(0.1), in: .capsule).contentShape(.capsule)
@@ -1250,7 +1272,7 @@ struct DialView: View {
                     heatBar(10)
                 }
                 if detail == 1 {
-                    Button { app.openSchedule() } label: {
+                    Button { if live { app.openSchedule() } } label: {
                         HStack { Text("Schedule"); Spacer(); Text(dial.schedule).foregroundStyle(.primary.opacity(0.75)); Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)) }
                             .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 12).frame(minHeight: 36).background(.primary.opacity(0.1), in: .rect(cornerRadius: 13)).contentShape(.rect)
                     }.buttonStyle(.plain)
