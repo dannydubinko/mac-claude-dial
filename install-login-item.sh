@@ -1,0 +1,44 @@
+#!/bin/bash
+# install-login-item.sh: start WarmthMenu when you log in. No sudo.
+# Usage: ./install-login-item.sh            install (starts it now too, if it is not running)
+#        ./install-login-item.sh --remove   stop starting it at login
+set -euo pipefail
+label="com.danieldubinko.warmthmenu"
+dir="$(cd "$(dirname "$0")" && pwd)"
+plist="$HOME/Library/LaunchAgents/$label.plist"
+domain="gui/$(id -u)"
+
+if [[ ${1:-} == --remove ]]; then
+  launchctl bootout "$domain/$label" 2>/dev/null || true
+  rm -f "$plist"
+  echo "Removed. WarmthMenu no longer starts at login."
+  exit 0
+elif [[ -n ${1:-} ]]; then
+  echo "usage: install-login-item.sh [--remove]" >&2; exit 2
+fi
+
+[[ -x "$dir/WarmthMenu" ]] || { echo "Build it first: swiftc -O WarmthMenu.swift -o WarmthMenu" >&2; exit 1; }
+
+mkdir -p "$HOME/Library/LaunchAgents"
+cat > "$plist" <<P
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key><array><string>$dir/WarmthMenu</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict>
+</plist>
+P
+plutil -lint "$plist" >/dev/null
+
+# Avoid two icons: if it already runs, launchd takes over at the next login.
+if pgrep -x WarmthMenu >/dev/null; then
+  echo "Installed. WarmthMenu is already running; it will start by itself at the next login."
+else
+  launchctl bootout "$domain/$label" 2>/dev/null || true
+  launchctl bootstrap "$domain" "$plist"
+  echo "Installed and started."
+fi
