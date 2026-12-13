@@ -2,6 +2,8 @@
 # connect-claude.sh: lets Claude read the warmth limits. Nothing is connected until you run this.
 # Usage: ./connect-claude.sh --mcp on|off    the warmth server, for Claude Code and Claude Desktop (restart Desktop after it)
 #        ./connect-claude.sh --hook on|off   the gate that holds heavy jobs in EVERY Claude Code session on this Mac
+#        ./connect-claude.sh --rules on|off  the instruction block (claude-rules.md) in ~/.claude/CLAUDE.md
+# Run --hook on and --rules on again after warmth-gate.sh or claude-rules.md changes: they install a copy.
 # Each settings file is copied to <file>.warmth-backup-<time> before it changes.
 set -euo pipefail
 dir="$(cd "$(dirname "$0")" && pwd)"
@@ -19,6 +21,17 @@ merge() { # file, jq filter, jq arguments: change a JSON file, or leave it as it
   fi
   cp -p "$file" "$file.warmth-backup-$(date +%Y%m%d-%H%M%S)"
   cat "$tmp" > "$file"; rm -f "$tmp"   # cat keeps the file's permissions and links
+}
+rules() { # on|off: take the old block out of CLAUDE.md, and for "on" put the new one at the end. The rest of the file stays.
+  local file="$HOME/.claude/CLAUDE.md" tmp
+  mkdir -p "$HOME/.claude"; [[ -e $file ]] || touch "$file"
+  # Both marks, or none. With only one of them a delete could take your own text.
+  [[ $(grep -c 'warmth:start' "$file") == $(grep -c 'warmth:end' "$file") ]] || { echo "$file has a broken warmth block, so it was not changed." >&2; exit 1; }
+  tmp=$(mktemp "$file.XXXXXX")
+  sed '/<!-- warmth:start -->/,/<!-- warmth:end -->/d' "$file" > "$tmp"
+  if [[ $1 == on ]]; then cat "$dir/claude-rules.md" >> "$tmp"; fi
+  cp -p "$file" "$file.warmth-backup-$(date +%Y%m%d-%H%M%S)"
+  cat "$tmp" > "$file"; rm -f "$tmp"
 }
 ours='map(select(any(.hooks[]?; (.command // "") | contains("warmth-gate.sh")) | not))'
 
@@ -41,5 +54,7 @@ case "${1:-} ${2:-}" in
     merge "$settings" "if .hooks.PreToolUse then .hooks.PreToolUse |= ($ours) else . end | if .hooks.PreToolUse == [] then del(.hooks.PreToolUse) else . end | if .hooks == {} then del(.hooks) else . end"
     rm -f "$hook"
     echo "Gate is off." ;;
-  *) echo "usage: connect-claude.sh --mcp on|off | --hook on|off" >&2; exit 2 ;;
+  "--rules on") rules on; echo "The instruction block is in ~/.claude/CLAUDE.md." ;;
+  "--rules off") rules off; echo "The instruction block is out of ~/.claude/CLAUDE.md." ;;
+  *) echo "usage: connect-claude.sh --mcp on|off | --hook on|off | --rules on|off" >&2; exit 2 ;;
 esac

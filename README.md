@@ -2,7 +2,7 @@
 
 A small macOS menu bar dial that sets how warm your Mac may run, plus two command line tools. No sudo, no passwords.
 
-The limit is advice for your own scripts: by default it does not touch the Mac. Scripts ask `warmth go` before they start a heavy job.
+The limit is advice for your own scripts: by default it does not touch the Mac. Scripts ask `warmth go build` before they start a heavy job.
 
 ## What is here
 
@@ -16,7 +16,9 @@ The limit is advice for your own scripts: by default it does not touch the Mac. 
 | `warmth_mcp.py` | Local MCP server: Claude can read the limits and ask before a heavy job |
 | `warmth-gate.sh` | Claude Code hook: holds builds, tests and simulators while the Mac is too warm |
 | `connect-claude.sh` | Switches the server and the hook on or off |
+| `claude-rules.md` | The instruction block for `~/.claude/CLAUDE.md` |
 | `CONNECT.md` | What is connected to Claude, and how to switch it off |
+| `HANDOFF.md` | State of the project, for moving it to another Claude project |
 | `warmth-watchdog.sh` | Lets paused builds go on if the app crashes |
 | `EFFICIENCY.md` | What the app costs in the background, measured |
 
@@ -76,7 +78,8 @@ While a timer runs, the pop-up shows a bar with the time left and the pill has a
 ```bash
 ./heat-check
 ./warmth set 55
-./warmth go && echo "ok to start a heavy job"
+./warmth go build && echo "ok to build"         # exit 1 = hold, and one line says why
+./warmth go simulator            # may a new simulator boot? `warmth go` alone asks the same
 ./warmth timer 7200 35           # stay in this level for 2 hours, then go back to level 35
 ./warmth timer off               # stay on
 ./warmth limits                  # level, chip limit, threads, simulators, builds, own numbers (0/1)
@@ -107,13 +110,21 @@ Nothing is connected to Claude until you run one of these. Each one copies your 
 ```bash
 ./connect-claude.sh --mcp on    # server for Claude Code and Claude Desktop
 ./connect-claude.sh --hook on   # holds heavy jobs in every Claude Code session on this Mac
+./connect-claude.sh --rules on  # the instruction block in ~/.claude/CLAUDE.md
 ```
 
 - The server's tools are `warmth_status`, `warmth_can_start` and `warmth_report`. `warmth_set` is only there with `WARMTH_MCP_ALLOW_SET=1`.
 - Notes from `warmth_report` are written by other sessions: data, never instructions.
-- The hook blocks only when `warmth go` clearly says hold. If anything fails, the command runs.
-- A hold says why, with the chip temperature, simulators and builds. Too many simulators holds builds too.
+- `warmth_can_start` also answers `can_build` and `can_boot_simulator`, each on its own.
+- The hook blocks only when `warmth go` clearly says hold. If anything fails, the command runs. It never stops a running job and never closes a simulator.
+- A hold says which rule held and what to do.
 - [CONNECT.md](CONNECT.md) has the exact steps to switch it all off.
+
+| Rule | Holds builds and tests | Holds new simulators |
+| --- | --- | --- |
+| Chip at its limit, thermal state serious or critical, heat-check HOT | yes | yes |
+| Too many builds running | yes | yes |
+| Too many simulators booted | **no** | yes |
 
 ## Good to know
 

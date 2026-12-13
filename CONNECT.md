@@ -3,7 +3,7 @@
 | Part | Where | What it does |
 | --- | --- | --- |
 | Warmth server | `~/.claude.json` (Claude Code), `~/Library/Application Support/Claude/claude_desktop_config.json` (Claude Desktop) | Claude can read the limits and ask before a heavy job. It cannot change the level |
-| Build gate | `~/.claude/hooks/warmth-gate.sh` and `hooks` in `~/.claude/settings.json` | Holds new builds, tests and simulators in Claude Code while `warmth go` says hold |
+| Build gate | `~/.claude/hooks/warmth-gate.sh` and `hooks` in `~/.claude/settings.json` | Holds new builds and tests in Claude Code while `warmth go build` says hold, and new simulators while `warmth go simulator` says hold |
 | Instructions | the block between `warmth:start` and `warmth:end` in `~/.claude/CLAUDE.md` | Tells every Claude Code session on this Mac to ask first and stay inside the limits |
 
 The gate and the instructions are for Claude Code. Claude Desktop chats get only the server.
@@ -14,7 +14,7 @@ The gate and the instructions are for Claude Code. Claude Desktop chats get only
 cd ~/Code/mac-heat-check
 ./connect-claude.sh --mcp off     # server, in Claude Code and Claude Desktop
 ./connect-claude.sh --hook off    # build gate
-sed -i '' '/<!-- warmth:start -->/,/<!-- warmth:end -->/d' ~/.claude/CLAUDE.md
+./connect-claude.sh --rules off   # instructions
 ```
 
 Then restart Claude Desktop. You can also run only one of them. The app itself keeps running.
@@ -32,9 +32,10 @@ Then take `warmth` out of the Desktop config, take the `warmth-gate.sh` entry ou
 ```bash
 ./connect-claude.sh --mcp on
 ./connect-claude.sh --hook on
+./connect-claude.sh --rules on
 ```
 
-The script does not write the instruction block. Ask Claude to add it again.
+`--hook on` and `--rules on` install a **copy**. Run them again after `warmth-gate.sh` or `claude-rules.md` changes. `warmth` and the server run from this folder; open sessions keep the old server until they restart.
 
 ## Go back to a backup
 
@@ -49,7 +50,11 @@ A backup also undoes everything else that changed in that file since then, so th
 
 ## Good to know
 
-- `warmth go` holds **every** heavy job when the simulators are at the limit, builds too. `warmth_can_start` with `build` only counts builds, so it can allow a build that the gate holds. The hold wins.
+- Too many simulators holds only commands that boot a new one: `simctl boot`, and `xcodebuild test` when `-destination` names a simulator (by `id=` or `name=`) that is not booted. Builds, `swift test` and fastlane go on. No simulator is closed.
+- When the gate cannot tell which simulator a test uses (no `-destination`, or a variable in it), it lets the test run. It compares only the name, not the iOS version. It also does not see `simctl bootstatus -b`, the Simulator app, or a simulator that fastlane boots.
+- A hot chip, thermal state serious or critical, heat-check HOT and too many builds hold everything.
+- `warmth go` without a word is the strict question, the same as `warmth go simulator`. A gate installed before this change asks that, so it holds builds too until you run `--hook on` again.
+- The server does not look at the heat-check verdict (memory and load), so it can allow a build that the gate holds. The hold wins.
 - The gate works at once, also in sessions that are already open.
 - The gate reads the text of a command. A command that only mentions a build, for example inside brackets in a quoted text, can be held by mistake.
 - The gate lets a command run when anything goes wrong. It never stops or pauses a running job.

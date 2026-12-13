@@ -7,7 +7,9 @@
 #        warmth timer SEC THEN stay in this level for SEC seconds, then go back to level THEN (the app does the switch)
 #        warmth timer off      stay in this level, no timer
 #        warmth table          show example points
-#        warmth go             exit 0 = a new heavy job may start, 1 = hold
+#        warmth go build       may a build or test start? exit 0 = yes, 1 = hold, and one line that says why
+#        warmth go simulator   may a new simulator boot? Too many simulators holds only this one, never a build
+#        warmth go             the strict question, the same as `go simulator`: may any heavy job start?
 #        warmth limits         list the six power levels: level chipC threads simulators builds custom(0/1)
 #        warmth limits set N C T S B    your own limits for one level (chip 40-90 C)
 #        warmth limits reset [N]        back to the defaults, for one level or for all
@@ -121,20 +123,28 @@ case ${1:-} in
   off) write_file "$level" 0; echo "Warmth limit off." ;;
   table) printf "Warmth Max chip  Threads  Simulators  Builds\n"
          table | awk '{printf "%-6s %-4s C    %-8s %-11s %s\n",$1,$2,$3,$4,$5}' ;;
-  go)  read -r chip thermal < <(live)
-       [[ $enabled == 1 ]] || exit 0
-       [[ $thermal == serious || $thermal == critical ]] && exit 1
-       [[ $chip != "?" ]] && awk -v a="$chip" -v b="$max_chip_c" 'BEGIN{exit !(a>=b)}' && exit 1
+  go)  what=${2:-simulator}
+       [[ $what == build || $what == simulator ]] || { echo "usage: warmth go [build|simulator]" >&2; exit 2; }
+       hold() { echo "$1"; exit 1; }
+       read -r chip thermal < <(live)
+       [[ $enabled == 1 ]] || { echo "ok: the warmth limit is off"; exit 0; }
+       [[ $thermal == serious || $thermal == critical ]] && hold "thermal state $thermal: no new heavy jobs, wait until the Mac cools down"
+       [[ $chip != "?" ]] && awk -v a="$chip" -v b="$max_chip_c" 'BEGIN{exit !(a>=b)}' && hold "chip $chip C, limit $max_chip_c C: no new heavy jobs, wait until it cools down"
        sims=$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)   # one per booted simulator, and much cheaper than asking simctl
        builds=$(pgrep -x xcodebuild | wc -l | tr -d ' ')
-       (( sims >= ${max_simulators:-99} )) && exit 1
-       (( builds >= ${max_builds:-99} )) && exit 1
-       [[ $("$dir/heat-check" --short) == HOT ]] && exit 1
-       exit 0 ;;
+       (( builds >= ${max_builds:-99} )) && hold "builds $((builds)) of $max_builds: wait until a build ends"
+       [[ $("$dir/heat-check" --short) == HOT ]] && hold "heat-check says HOT: no new heavy jobs, run heat-check to see why"
+       # Last, so this line is only shown when a build may start.
+       if (( sims >= ${max_simulators:-99} )); then
+         full="simulators $((sims)) of $max_simulators: do not boot new ones; builds are allowed"
+         [[ $what == simulator ]] && hold "$full"
+         echo "ok: $full"; exit 0
+       fi
+       echo "ok"; exit 0 ;;
   ""|status) [[ ${2:-} == --json ]] && { json; exit 0; }
        read -r chip thermal < <(live)
        state=off; [[ $enabled == 1 ]] && state=on
        echo "Warmth $level ($state): chip may reach ${max_chip_c}°C, $max_threads threads, $max_simulators simulators, $max_builds builds."
        echo "Now: chip ${chip}°C, thermal $thermal." ;;
-  *) echo "usage: warmth [status [--json]|set N|timer SEC THEN|timer off|on|off|table|limits|go]" >&2; exit 2 ;;
+  *) echo "usage: warmth [status [--json]|set N|timer SEC THEN|timer off|on|off|table|limits|go [build|simulator]]" >&2; exit 2 ;;
 esac
