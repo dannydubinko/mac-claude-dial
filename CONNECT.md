@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | Warmth server | `~/.claude.json` (Claude Code), `~/Library/Application Support/Claude/claude_desktop_config.json` (Claude Desktop) | Claude can read the limits and ask before a heavy job. It cannot change the level |
 | Build gate | `~/.claude/hooks/warmth-gate.sh` and `hooks` in `~/.claude/settings.json` | Holds new builds and tests in Claude Code while `warmth go build` says hold, and new simulators while `warmth go simulator` says hold |
-| Instructions | the block between `warmth:start` and `warmth:end` in `~/.claude/CLAUDE.md` | Tells every Claude Code session on this Mac to ask first and stay inside the limits |
+| Instructions | the block between `warmth:start` and `warmth:end` in `~/.claude/CLAUDE.md` | Tells every Claude Code session on this Mac to ask first, stay inside the limits and follow the pace of the mode |
 
 The gate and the instructions are for Claude Code. Claude Desktop chats get only the server.
 
@@ -55,6 +55,16 @@ cp -p ~/.claude/settings.json.warmth-backup-DATE-TIME ~/.claude/settings.json
 ```
 
 A backup also undoes everything else that changed in that file since then, so the commands above are the better way. There was no `CLAUDE.md` before, so it has no backup.
+
+## The pace of each mode
+
+| Mode | Pace | What Claude does |
+| --- | --- | --- |
+| Sleep, Hush, Lap | `one` | One heavy job at a time |
+| Design, Build | `steady` | Jobs side by side when the work needs it, up to the limits of the mode |
+| Forge | `full` | Uses the room: independent builds, tests and simulators side by side, up to the limits |
+
+Claude may ask you for Forge or a higher mode and say why. It never turns the dial itself. The pace is a hint from `warmth pace`; the gate does not check it. The gate stays the hard stop for the limits.
 
 ## Good to know
 

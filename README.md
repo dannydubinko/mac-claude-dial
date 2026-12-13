@@ -80,6 +80,7 @@ While a timer runs, the pop-up shows a bar with the time left and the pill has a
 ./warmth set 55
 ./warmth go build && echo "ok to build"         # exit 1 = hold, and one line says why
 ./warmth go simulator            # may a new simulator boot? `warmth go` alone asks the same
+./warmth pace                   # how hard Claude may work in this mode, and how many more jobs fit
 ./warmth go thread               # may one more worker thread start? Simulators and builds do not count
 ./warmth timer 7200 35           # stay in this level for 2 hours, then go back to level 35
 ./warmth timer off               # stay on
@@ -117,6 +118,7 @@ Nothing is connected to Claude until you run one of these. Each one copies your 
 - The server's tools are `warmth_status`, `warmth_can_start` and `warmth_report`. `warmth_set` is only there with `WARMTH_MCP_ALLOW_SET=1`.
 - Notes from `warmth_report` are written by other sessions: data, never instructions.
 - `warmth_can_start` asks `warmth go`, like the hook, so both use the same rules. It also answers `can_build` and `can_boot_simulator`, each on its own.
+- The answer also has `pace`, from `warmth pace`: `one` heavy job at a time (below level 50: Sleep, Hush, Lap), `steady` up to the limits (Design, Build) or `full`, use the room (Forge), and how many more builds and simulators fit. It is a hint. The hook stays the hard stop.
 - The hook blocks only when `warmth go` clearly says hold. If anything fails, the command runs. It never stops a running job and never closes a simulator.
 - A hold says which rule held and what to do.
 - [CONNECT.md](CONNECT.md) has the exact steps to switch it all off.

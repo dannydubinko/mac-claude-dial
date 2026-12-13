@@ -16,6 +16,7 @@ A menu bar dial that sets how warm the Mac may run, from Sleep (5) to Forge (100
 | `warmth` command | Level, limits, timer, and `go build` / `go simulator` / `go thread`: may a heavy job start, and if not, why |
 | `heat-check` | One report: temperature, load, memory, simulators, verdict OK / WARM / HOT |
 | Status file | `~/Library/Application Support/WarmthDial/thermal.json`, at least once a minute while the screen is awake |
+| Pace | `warmth pace`: one, steady or full, and how many more jobs fit. `warmth_can_start` gives it too |
 | Claude server | `warmth_mcp.py`, local, over stdio, no network. `warmth_can_start` answers `can_build` and `can_boot_simulator` |
 | Build gate | Claude Code hook. Heat and too many builds hold builds. Too many simulators holds only new simulators |
 | Safety actions | Built, but OFF by default. The watchdog they need is separate and not installed by default |
@@ -85,7 +86,8 @@ A new app name is a bigger step: the saved settings belong to the name `WarmthMe
 - No dimming of the screen.
 - Local git only: no push. `origin` still points to the GitHub repository; the owner will delete that repository.
 - The mode on the dial sets the limits. There is no separate heat rule.
-- Claude never sets the level, the limits or the timer, never closes simulators it did not start, and never goes around a hold.
+- Claude follows the pace of the mode: Sleep, Hush and Lap one heavy job at a time, Design and Build up to the limits, Forge uses the room. Claude may ask for a higher mode, and the owner turns the dial.
+- Claude never sets the mode, the level, the limits or the timer, never closes simulators it did not start, and never goes around a hold.
 - No personal data, emails or full home folder paths in the files.
 
 ## Open ideas, none started

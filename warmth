@@ -11,6 +11,8 @@
 #        warmth go simulator   may a new simulator boot? Too many simulators holds only this one, never a build
 #        warmth go thread      may one more worker thread start? Only heat, load and memory count, not simulators or builds
 #        warmth go             the strict question, the same as `go simulator`: may any heavy job start?
+#        warmth pace           how hard Claude may work in this mode, and how many more jobs fit by number (--json: the same as JSON)
+#                              It counts only. `warmth go` still decides about each job
 #        warmth limits         list the six power levels: level chipC threads simulators builds custom(0/1)
 #        warmth limits set N C T S B    your own limits for one level (chip 40-90 C)
 #        warmth limits reset [N]        back to the defaults, for one level or for all
@@ -68,10 +70,41 @@ live() { # prints: chipC thermal
   "$dir/sensors" 2>/dev/null | awk '$1=="chip"{c=$2} $1=="thermal"{t=$2} END{print (c==""?"?":c), (t==""?"unknown":t)}'
 }
 
+mode_name() {
+  case $level in 5) echo Sleep ;; 15) echo Hush ;; 35) echo Lap ;; 55) echo Design ;; 75) echo Build ;; 100) echo Forge ;; *) echo custom ;; esac
+}
+
+pace() { # [--json]: one = one heavy job at a time, steady = up to the limits when the work needs it, full = use the room
+  local pace=steady mode sims builds jobs boots advice
+  mode=$(mode_name)
+  sims=$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)
+  builds=$(pgrep -x xcodebuild | wc -l)
+  jobs=$(( max_builds - builds )); boots=$(( max_simulators - sims ))
+  if [[ $enabled != 1 ]]; then mode=off   # no mode is on: the saved numbers, and no push to fill them
+  elif (( level < 50 )); then pace=one
+  elif (( level >= 100 )); then pace=full; fi
+  if [[ $pace == one ]]; then
+    jobs=$(( builds > 0 ? 0 : 1 ))
+    if (( builds > 0 )); then boots=0; elif (( boots > 1 )); then boots=1; fi
+  fi
+  (( jobs > 0 )) || jobs=0
+  (( boots > 0 )) || boots=0
+  case $pace in
+    one)    advice="one heavy job at a time" ;;
+    steady) advice="side by side up to the limits, when the work needs it" ;;
+    full)   advice="use the room: run independent builds, tests and simulators side by side up to the limits" ;;
+  esac
+  if [[ ${1:-} == --json ]]; then
+    printf '{"mode":"%s","pace":"%s","advice":"%s","more_builds":%d,"more_simulators":%d,"max_threads":%d}\n' "$mode" "$pace" "$advice" "$jobs" "$boots" "$max_threads"
+  else
+    echo "$mode: $advice. By number, $jobs more builds and $boots more simulators fit, $max_threads threads in all. Ask \`warmth go\` before each."
+  fi
+}
+
 json() { # the fields of the app's status file, from live sensors
-  local chip thermal mode=custom safety=ok on=false pid until=null after=null
+  local chip thermal mode safety=ok on=false pid until=null after=null
   read -r chip thermal < <(live)
-  case $level in 5) mode=Sleep ;; 15) mode=Hush ;; 35) mode=Lap ;; 55) mode=Design ;; 75) mode=Build ;; 100) mode=Forge ;; esac
+  mode=$(mode_name)
   [[ $enabled == 1 ]] && on=true
   if [[ $on == true ]] && (( ${timer_until:-0} > 0 )); then until="\"$(date -u -r "$timer_until" +%Y-%m-%dT%H:%M:%SZ)\""; after=${timer_then:-0}; fi
   # One reading, no waiting for three like the app does.
@@ -143,10 +176,11 @@ case ${1:-} in
          echo "ok: $full"; exit 0
        fi
        echo "ok"; exit 0 ;;
+  pace) pace "${2:-}" ;;
   ""|status) [[ ${2:-} == --json ]] && { json; exit 0; }
        read -r chip thermal < <(live)
        state=off; [[ $enabled == 1 ]] && state=on
        echo "Warmth $level ($state): chip may reach ${max_chip_c}°C, $max_threads threads, $max_simulators simulators, $max_builds builds."
        echo "Now: chip ${chip}°C, thermal $thermal." ;;
-  *) echo "usage: warmth [status [--json]|set N|timer SEC THEN|timer off|on|off|table|limits|go [build|simulator|thread]]" >&2; exit 2 ;;
+  *) echo "usage: warmth [status [--json]|set N|timer SEC THEN|timer off|on|off|table|pace [--json]|limits|go [build|simulator|thread]]" >&2; exit 2 ;;
 esac

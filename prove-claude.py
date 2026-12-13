@@ -2,7 +2,7 @@
 """Proof that every Claude part on this Mac follows the same Warmth rules. Usage: ./prove-claude.py   (about 10 s)
 
 It asks `warmth go`, the installed gate, and the server as Claude Code and Claude Desktop start it, then compares the answers.
-Part 1 uses the Mac as it is now. Part 2 uses made-up readings in a temporary folder, to show the holds without heating the Mac.
+Part 1 uses the Mac as it is now. Parts 2 and 3 use made-up readings and modes in a temporary folder, to show the holds and the pace without heating the Mac.
 It starts no build and no simulator, and changes no setting. Exit 0 = all the same, 1 = something is not right.
 """
 import json
@@ -66,6 +66,15 @@ def ask_server(args, env=None):
         return None
 
 
+def server_pace(args, env=None):
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "warmth_can_start", "arguments": {"kind": "build"}}}
+    try:
+        p = json.loads(json.loads(run(args, env, json.dumps(message) + "\n").stdout)["result"]["content"][0]["text"])["pace"]
+        return p["pace"], p["more_builds"], p["more_simulators"]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
+
+
 def words(answer):
     return "no answer" if answer is None else "build %s, new simulator %s" % tuple("yes" if a else "HOLD" for a in answer)
 
@@ -117,6 +126,15 @@ CASES = [("cool and quiet", {}, (True, True)), ("chip at its limit", {"CHIP": "7
          ("memory almost full", {"FREE": "5"}, (False, False)), ("high load and swap", {"LOAD": "20", "SWAP": "8000"}, (False, False))]
 
 
+# level, its limits (chip threads simulators builds), reading, right answer (pace, more builds, more simulators)
+PACES = [("Sleep, quiet", 5, (43, 1, 1, 1), {"CHIP": "40"}, ("one", 1, 1)), ("Hush, quiet", 15, (48, 1, 1, 1), {"CHIP": "40"}, ("one", 1, 1)),
+         ("Lap, quiet", 35, (58, 2, 1, 1), {}, ("one", 1, 1)), ("Lap, own limit of 3 builds", 35, (58, 2, 3, 3), {}, ("one", 1, 1)),
+         ("Lap, one build runs", 35, (58, 2, 3, 3), {"BUILDS": "1"}, ("one", 0, 0)), ("Design, quiet", 55, (68, 3, 2, 1), {}, ("steady", 1, 2)),
+         ("Build, one build runs", 75, (78, 4, 3, 2), {"BUILDS": "1"}, ("steady", 1, 3)), ("Forge, quiet", 100, (90, 5, 4, 3), {}, ("full", 3, 4)),
+         ("Forge, 2 builds, 4 sims", 100, (90, 5, 4, 3), {"BUILDS": "2", "SIMS": "4"}, ("full", 1, 0)),
+         ("Forge, but too hot", 100, (90, 5, 4, 3), {"CHIP": "90"}, ("full", 0, 0))]
+
+
 def made_up():
     print("\n2. Made-up readings: do the script, the gate and the server all do what they must?")
     with tempfile.TemporaryDirectory() as t:
@@ -130,6 +148,13 @@ def made_up():
             env = {**COOL, "HOME": t, "PATH": t + ":/usr/bin:/bin:/usr/sbin:/sbin", "WARMTH_BIN": t + "/warmth", **reading}
             said = ask_script(t + "/warmth", env), ask_gate(env), ask_server(["/usr/bin/python3", t + "/warmth_mcp.py"], env)
             line(set(said) == {right}, "%-21s %s" % (name, words(right) if set(said) == {right} else "must be: %s. Script: %s. Gate: %s. Server: %s" % tuple(map(words, (right,) + said))))
+        print("\n3. Made-up modes: does the server give the pace of the mode?")
+        for name, level, limits, reading, right in PACES:
+            with open(os.path.join(t, ".nook-warmth-level"), "w", encoding="utf-8") as f:
+                f.write("level=%d\nenabled=1\nmax_chip_c=%d\nmax_threads=%d\nmax_simulators=%d\nmax_builds=%d\n" % ((level,) + limits))
+            env = {**COOL, "HOME": t, "PATH": t + ":/usr/bin:/bin:/usr/sbin:/sbin", **reading}
+            said = server_pace(["/usr/bin/python3", t + "/warmth_mcp.py"], env)
+            line(said == right, "%-27s %s" % (name, "%s, %d more builds, %d more simulators" % right if said == right else "must be %s, is %s" % (right, said)))
 
 
 if __name__ == "__main__":
