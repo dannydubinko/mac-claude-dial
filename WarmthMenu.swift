@@ -639,8 +639,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return p
     }()
     var outside: Any?
+    var closedOutside = 0.0   // when a click outside the pop-up closed it
     @objc func clicked() {
         if NSApp.currentEvent?.type == .rightMouseDown { closePanel(); showMenu(); return }
+        // The same click just closed the pop-up (the icon on a second screen): do not open it again.
+        if ProcessInfo.processInfo.systemUptime - closedOutside < 0.3 { closedOutside = 0; return }
         panel.isVisible ? closePanel() : openPanel()
     }
     func showMenu() { item.menu = menu; item.button?.performClick(nil); item.menu = nil }
@@ -649,7 +652,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard placePanel() else { engine.watch(false); return }
         panel.alphaValue = 0; panel.makeKeyAndOrderFront(nil)
         NSAnimationContext.runAnimationGroup { $0.duration = 0.16; panel.animator().alphaValue = 1 }
-        outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.closePanel() }
+        outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.clickedOutside(NSEvent.mouseLocation) }
+    }
+    // macOS can report a click on the icon here too, before clicked(). Closing here would make clicked() open the pop-up again.
+    func clickedOutside(_ p: NSPoint) {
+        if let b = item.button, let w = b.window, w.convertToScreen(b.convert(b.bounds, to: nil)).insetBy(dx: -1, dy: -1).contains(p) { return }
+        closePanel(); closedOutside = ProcessInfo.processInfo.systemUptime
     }
     // Under the menu bar item, as high as its content. Called again when a timer row comes or goes.
     @discardableResult func placePanel() -> Bool {
