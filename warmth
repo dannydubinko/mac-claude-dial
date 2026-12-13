@@ -78,7 +78,7 @@ json() { # the fields of the app's status file, from live sensors
   [[ $thermal == serious || $thermal == critical ]] && safety=danger
   [[ -s "$HOME/Library/Application Support/WarmthDial/pause.json" ]] && safety=paused
   pid=$(pgrep -x WarmthMenu | head -1)
-  printf '{"schema":1,"timestamp":"%s","max_age_s":30,"enabled":%s,"level":%d,"mode":"%s","chip_temp_c":%s,"chip_limit_c":%d,"thermal_state":"%s","max_threads":%d,"max_simulators":%d,"max_builds":%d,"simulators_booted":%d,"xcodebuild_running":%d,"safety":"%s","mode_until":%s,"mode_after":%s,"app_pid":%d}\n' \
+  printf '{"schema":1,"timestamp":"%s","max_age_s":90,"enabled":%s,"level":%d,"mode":"%s","chip_temp_c":%s,"chip_limit_c":%d,"thermal_state":"%s","max_threads":%d,"max_simulators":%d,"max_builds":%d,"simulators_booted":%d,"xcodebuild_running":%d,"safety":"%s","mode_until":%s,"mode_after":%s,"app_pid":%d}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$on" "$level" "$mode" "$chip" "$max_chip_c" "$thermal" "$max_threads" "$max_simulators" "$max_builds" \
     "$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)" "$(pgrep -U "$(id -u)" -x xcodebuild | wc -l)" "$safety" "$until" "$after" "${pid:-0}"
 }
@@ -125,7 +125,7 @@ case ${1:-} in
        [[ $enabled == 1 ]] || exit 0
        [[ $thermal == serious || $thermal == critical ]] && exit 1
        [[ $chip != "?" ]] && awk -v a="$chip" -v b="$max_chip_c" 'BEGIN{exit !(a>=b)}' && exit 1
-       sims=$(xcrun simctl list devices booted 2>/dev/null | grep -c '(Booted)')
+       sims=$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)   # one per booted simulator, and much cheaper than asking simctl
        builds=$(pgrep -x xcodebuild | wc -l | tr -d ' ')
        (( sims >= ${max_simulators:-99} )) && exit 1
        (( builds >= ${max_builds:-99} )) && exit 1

@@ -1,6 +1,7 @@
 // Menu bar warmth dial (not part of Nook). Calls the `warmth` script so all rules stay in one place.
 // Build: swiftc -O WarmthMenu.swift -o WarmthMenu    Run: ./WarmthMenu &
 import Cocoa
+import IOKit.ps
 import SwiftUI
 
 let dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
@@ -191,9 +192,8 @@ func readValues() -> [String: Int] {
     return v
 }
 // nil: nobody chose a time yet, for example after `warmth set` on the command line.
-func readTimer() -> ModeTimer? { let v = readValues(); return v["timer_until"].map { ModeTimer(from: v["timer_from"] ?? 0, until: $0, then: v["timer_then"] ?? 0) } }
-func readState() -> (level: Int, on: Bool, chipMax: Int, sims: Int, builds: Int, threads: Int) {
-    let v = readValues()
+func readTimer(_ v: [String: Int] = readValues()) -> ModeTimer? { return v["timer_until"].map { ModeTimer(from: v["timer_from"] ?? 0, until: $0, then: v["timer_then"] ?? 0) } }
+func readState(_ v: [String: Int] = readValues()) -> (level: Int, on: Bool, chipMax: Int, sims: Int, builds: Int, threads: Int) {
     return (v["level"] ?? 50, (v["enabled"] ?? 0) == 1, v["max_chip_c"] ?? 65, v["max_simulators"] ?? 2, v["max_builds"] ?? 1, v["max_threads"] ?? 3)
 }
 
@@ -209,7 +209,10 @@ func readLimits() -> [Int: Limits] {
     return out
 }
 
-// ---- Status file: what other tools may read. Rewritten every 10 s, so an old file means the app is gone. ----
+// ---- Status file: what other tools may read. Written when a value changes and at least once a minute. ----
+// Older than max_age_s means unknown: the app is gone, or it rests because the screen sleeps. `warmth status --json` always measures now.
+let maxAge = 90
+let stamps = ISO8601DateFormatter()
 let supportDir = home + "/Library/Application Support/WarmthDial"
 let statusFile = supportDir + "/thermal.json"
 // Private folder, private file, and never a half-written one: a new temp file, then a rename.
@@ -236,19 +239,38 @@ func proc(_ pid: pid_t) -> Proc? {
     return Proc(pid: pid, startS: i.pbi_start_tvsec, startUS: i.pbi_start_tvusec, name: name, nice: i.pbi_nice)
 }
 func myProcesses(_ names: Set<String>) -> [Proc] {
-    var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 256)
-    let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-    return pids.prefix(max(0, Int(n))).compactMap(proc).filter { names.contains($0.name) }
+    let mine = UInt32(PROC_UID_ONLY), size = MemoryLayout<pid_t>.size
+    var pids = [pid_t](repeating: 0, count: Int(proc_listpids(mine, getuid(), nil, 0)) / size + 256)
+    let n = proc_listpids(mine, getuid(), &pids, Int32(pids.count * size))
+    return pids.prefix(max(0, Int(n) / size)).compactMap(proc).filter { names.contains($0.name) }
 }
 
+// The hottest chip sensor and the thermal state, read inside the app: starting the `sensors` tool for each reading cost more than
+// everything else together. Same private Apple calls as sensors.swift, which the scripts use. One connection, kept open. Only one thread at a time.
+@_silgen_name("IOHIDEventSystemClientCreate") func hidClient(_ allocator: CFAllocator?) -> Unmanaged<AnyObject>?
+@_silgen_name("IOHIDEventSystemClientSetMatching") func hidMatch(_ client: AnyObject, _ matching: CFDictionary) -> Int32
+@_silgen_name("IOHIDEventSystemClientCopyServices") func hidServices(_ client: AnyObject) -> Unmanaged<CFArray>?
+@_silgen_name("IOHIDServiceClientCopyProperty") func hidProperty(_ service: AnyObject, _ key: CFString) -> Unmanaged<AnyObject>?
+@_silgen_name("IOHIDServiceClientCopyEvent") func hidEvent(_ service: AnyObject, _ type: Int64, _ options: Int32, _ time: Int64) -> Unmanaged<AnyObject>?
+@_silgen_name("IOHIDEventGetFloatValue") func hidFloat(_ event: AnyObject, _ field: Int32) -> Double
+var hid: AnyObject?, chipSensors: [AnyObject] = []
 func readSensors() -> (chip: Double?, thermal: String) {
-    var c: Double?, t = "unknown"
-    for line in run("sensors", []).split(separator: "\n") {
-        let f = line.split(separator: " ")
-        if f.count >= 2 && f[0] == "chip" { c = Double(f[1]) }
-        if f.count >= 2 && f[0] == "thermal" { t = String(f[1]) }
+    if chipSensors.isEmpty, let c = hidClient(kCFAllocatorDefault)?.takeRetainedValue() {
+        _ = hidMatch(c, ["PrimaryUsagePage": 0xff00, "PrimaryUsage": 5] as CFDictionary)
+        hid = c
+        chipSensors = (hidServices(c)?.takeRetainedValue() as [AnyObject]? ?? []).filter { (hidProperty($0, "Product" as CFString)?.takeRetainedValue() as? String)?.contains("tdie") == true }
     }
-    return (c, t)
+    let chip = chipSensors.compactMap { hidEvent($0, 15, 0, 0)?.takeRetainedValue() }.map { hidFloat($0, 15 << 16) }.filter { $0 > 0 && $0 < 130 }.max()
+    if chip == nil { chipSensors = []; hid = nil }   // connect again next time
+    let state: String
+    switch ProcessInfo.processInfo.thermalState {
+    case .nominal: state = "nominal"
+    case .fair: state = "fair"
+    case .serious: state = "serious"
+    case .critical: state = "critical"
+    @unknown default: state = "unknown"
+    }
+    return (chip?.rounded(), state)
 }
 
 // ---- Safety rules, without side effects. `WarmthMenu --test-safety` checks them. ----
@@ -270,8 +292,8 @@ struct SafetyRules {
         let before = last, gap = at.timeIntervalSince(lastAt)
         guard let c = chip, (10...110).contains(c) else { last = nil; reset(); return .ok }
         last = c; lastAt = at
-        // A jump over 20 C in one step may be a bad reading, and a long gap means the Mac slept: start counting again.
-        if let before, gap > 30 || abs(before - c) > 20 { reset(); return .ok }
+        // A jump over 20 C in one step may be a bad reading, and a gap longer than the slowest pace means the Mac slept: start counting again.
+        if let before, gap > 75 || abs(before - c) > 20 { reset(); return .ok }
         let l = limit.map(Double.init) ?? .infinity, serious = thermal == "serious" || thermal == "critical"
         warm.add(c > l, at); hot.add(c >= l + 5, at)
         // Danger needs macOS to agree: 95 C with at least "fair", or macOS itself says "serious".
@@ -284,7 +306,7 @@ struct SafetyRules {
 let journalFile = supportDir + "/pause.json"
 let logFile = home + "/Library/Logs/WarmthDial.log"
 func log(_ text: String) {
-    let line = "\(ISO8601DateFormatter().string(from: Date())) \(text)\n"
+    let line = "\(stamps.string(from: Date())) \(text)\n"
     try? FileManager.default.createDirectory(atPath: home + "/Library/Logs", withIntermediateDirectories: true)
     if let size = (try? FileManager.default.attributesOfItem(atPath: logFile))?[.size] as? Int, size > 1_000_000 { rename(logFile, logFile + ".old") }
     let fd = open(logFile, O_CREAT | O_APPEND | O_WRONLY | O_NOFOLLOW, 0o600)
@@ -297,9 +319,16 @@ let environment = ProcessInfo.processInfo.environment
 let fakeTemp = environment["WARMTH_FAKE_TEMP"].flatMap(Double.init)
 let heavyNames: Set<String> = fakeTemp == nil ? ["xcodebuild", "swift-frontend"] : Set((environment["WARMTH_TEST_NAMES"] ?? "").split(separator: ",").map(String.init))
 
-// Samples the Mac every 10 s on its own queue, so a busy window never delays it.
+// How long until the next reading. nil: rest. Fast only when somebody looks, a build runs or it gets hot.
+func pace(chip: Double?, calm: Bool, builds: Int, limit: Int?, safety: Bool, paused: Bool, watched: Bool, asleep: Bool, saving: Bool) -> Double? {
+    if asleep && !safety && !paused { return nil }
+    if paused || watched || !calm || builds > 0 || (chip ?? 0) >= 60 { return 10 }
+    if safety, let limit, let chip, chip > Double(limit - 5) { return 10 }
+    return saving && !safety ? 60 : 30
+}
+// Samples the Mac on its own queue, so a busy window never delays it.
 final class Engine {
-    let queue = DispatchQueue(label: "warmth.engine", qos: .userInitiated)
+    let queue = DispatchQueue(label: "warmth.engine", qos: .utility, autoreleaseFrequency: .workItem)
     let lock = NSRecursiveLock()
     var closing = false
     var timer: DispatchSourceTimer?, signals: [DispatchSourceSignal] = [], awake: NSObjectProtocol?
@@ -307,8 +336,6 @@ final class Engine {
 
     func start() {
         log("start"); resumeAll("Warmth started")
-        // Without this macOS may slow the timer of an app that has no window.
-        awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Warmth heartbeat")
         for s in [SIGTERM, SIGINT] {
             signal(s) { _ in }   // a handler, not SIG_IGN: child tools must not inherit an ignored signal
             let source = DispatchSource.makeSignalSource(signal: s, queue: .global(qos: .userInteractive))
@@ -316,9 +343,26 @@ final class Engine {
             source.resume(); signals.append(source)
         }
         let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now(), repeating: 10, leeway: .milliseconds(500))
+        t.schedule(deadline: .now())
         t.setEventHandler { [weak self] in self?.step() }
         t.resume(); timer = t
+    }
+    // Only used on the queue.
+    private var watched = false, asleep = false
+    private var written: NSDictionary?, writtenAt = Date.distantPast
+    func kick() { queue.async { self.timer?.schedule(deadline: .now()) } }   // a reading now, then the normal pace
+    func watch(_ on: Bool) { queue.async { self.watched = on; if on { self.timer?.schedule(deadline: .now()) } } }
+    func screen(asleep off: Bool) { queue.async { self.asleep = off; if !off { self.timer?.schedule(deadline: .now()) } } }
+    func macWoke() { queue.async { self.rules.reset(); self.timer?.schedule(deadline: .now()) } }
+    private func next(_ chip: Double?, _ thermal: String, builds: Int, limit: Int?) {
+        let saving = ProcessInfo.processInfo.isLowPowerModeEnabled || IOPSGetProvidingPowerSourceType(nil)?.takeUnretainedValue() as String? == kIOPMBatteryPowerKey
+        let safety = prefs.bool(forKey: "safetyActions")
+        var wait = pace(chip: chip, calm: thermal == "nominal" && stage < .hot, builds: builds, limit: limit, safety: safety, paused: pausedUntil != nil, watched: watched, asleep: asleep, saving: saving)
+        // Without this macOS may slow the timer of an app that has no window. Only the safety actions need that.
+        if safety, awake == nil { awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Warmth safety actions") }
+        if !safety, let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
+        if let until = pausedUntil, let w = wait { wait = min(w, max(0.1, until.timeIntervalSinceNow)) }   // a pause ends on time
+        if let wait { timer?.schedule(deadline: .now() + wait, leeway: .milliseconds(Int(wait * (safety ? 50 : 100)))) } else { timer?.schedule(deadline: .distantFuture) }
     }
     func step() {
         if let until = pausedUntil, Date() >= until { resumeAll("90 seconds are over") }   // first, whatever happens below
@@ -329,30 +373,39 @@ final class Engine {
         if next != stage { log("stage \(next.word): chip \(chip.map { String(Int($0)) } ?? "?")C, limit \(s.chipMax)C, thermal \(thermal)") }
         stage = next
         if prefs.bool(forKey: "safetyActions") { act(now, allowed: s.sims) }
-        writeStatus(chip, thermal)
+        let builds = writeStatus(chip, thermal)
+        self.next(chip, thermal, builds: builds, limit: s.on ? s.chipMax : nil)
         DispatchQueue.main.async { self.publish(chip, thermal) }
     }
     var lastSwitch: [String: Any]?   // the last time a mode's time ended
     func switched(_ from: Int, _ to: Int) {
         lock.lock(); defer { lock.unlock() }
-        lastSwitch = ["time": ISO8601DateFormatter().string(from: Date()), "from": modeName(from), "to": modeName(to), "why": "time is over"]
+        lastSwitch = ["time": stamps.string(from: Date()), "from": modeName(from), "to": modeName(to), "why": "time is over"]
     }
-    func writeStatus(_ chip: Double?, _ thermal: String, last: Bool = false) {
-        let s = readState(), t = readTimer(), runs = s.on && (t?.until ?? 0) > 0
-        let sims = myProcesses(["launchd_sim"]).count, builds = myProcesses(["xcodebuild"]).count   // one launchd_sim per booted simulator
+    // Returns how many builds run.
+    @discardableResult func writeStatus(_ chip: Double?, _ thermal: String, last: Bool = false) -> Int {
+        let v = readValues(), s = readState(v), t = readTimer(v), runs = s.on && (t?.until ?? 0) > 0
+        let heavy = myProcesses(["launchd_sim", "xcodebuild"]), builds = heavy.filter { $0.name == "xcodebuild" }.count   // one launchd_sim per booted simulator
         lock.lock(); defer { lock.unlock() }
-        if closing && !last { return }
-        writePrivate(statusFile, [
-            "schema": 1, "timestamp": ISO8601DateFormatter().string(from: Date()), "max_age_s": 30,
+        if closing && !last { return builds }
+        var status: [String: Any] = [
+            "schema": 1, "max_age_s": maxAge,
             "enabled": s.on, "level": s.level, "mode": modes.first { $0.value == s.level }?.name ?? "custom",
             "chip_temp_c": chip.map { $0 as Any } ?? NSNull(), "chip_limit_c": s.chipMax,
             "thermal_state": ["nominal", "fair", "serious", "critical"].contains(thermal) ? thermal : "unknown",
             "max_threads": s.threads, "max_simulators": s.sims, "max_builds": s.builds,
-            "simulators_booted": sims, "xcodebuild_running": builds,
+            "simulators_booted": heavy.count - builds, "xcodebuild_running": builds,
             "safety": safetyWord,
-            "mode_until": runs ? ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(t!.until))) as Any : NSNull(),
+            "mode_until": runs ? stamps.string(from: Date(timeIntervalSince1970: Double(t!.until))) as Any : NSNull(),
             "mode_after": runs ? goBack(s.level, t!.then) as Any : NSNull(), "last_switch": lastSwitch.map { $0 as Any } ?? NSNull(), "app_pid": Int(getpid())
-        ])
+        ]
+        // The same values again: no write for up to a minute. With the safety actions on every reading counts, because the watchdog wants a file under 20 s old.
+        let now = Date(), same = written?.isEqual(to: status) == true, age = now.timeIntervalSince(writtenAt)
+        if same, !last, (0..<50).contains(age), !prefs.bool(forKey: "safetyActions"), pausedUntil == nil, access(statusFile, F_OK) == 0 { return builds }
+        let plain = status as NSDictionary
+        status["timestamp"] = stamps.string(from: now)
+        if writePrivate(statusFile, status) { written = plain; writtenAt = now }
+        return builds
     }
     var safetyWord: String { pausedUntil != nil ? "paused" : stage.word }   // call with the lock held
 
@@ -467,8 +520,24 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { if let self, self.darkBar != self.drawnDark { self.rebuildBar() } }
         }
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            DispatchQueue.main.async { self?.rebuild() }   // later, because macOS can send this in the middle of a layout
+            DispatchQueue.main.async {   // later, because macOS can send this in the middle of a layout
+                guard let self else { return }
+                let safety = prefs.bool(forKey: "safetyActions")
+                if safety != self.hadSafety { self.hadSafety = safety; self.engine.kick() }
+                self.rebuild()
+            }
         }
+        // macOS tells the app when something changes, so it does not have to look again and again.
+        func on(_ c: NotificationCenter, _ names: [Notification.Name], _ act: @escaping (App) -> Void) {
+            for n in names { c.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in if let self { act(self) } } }
+        }
+        let space = NSWorkspace.shared.notificationCenter
+        on(space, [NSWorkspace.screensDidSleepNotification]) { $0.engine.screen(asleep: true) }
+        on(space, [NSWorkspace.screensDidWakeNotification]) { $0.engine.screen(asleep: false) }
+        on(space, [NSWorkspace.didWakeNotification]) { $0.tick(); $0.engine.macWoke() }
+        on(.default, [.NSSystemClockDidChange, .NSSystemTimeZoneDidChange]) { $0.tick() }
+        on(.default, [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange]) { $0.engine.kick() }
+        _ = ProcessInfo.processInfo.thermalState   // macOS sends the change only after somebody asked once
         dial.limits = readLimits()
         migrateTimer()
         // Hidden, for tests: the mode in use gets a 1-minute timer.
@@ -476,25 +545,62 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tick()
         engine.publish = { [weak self] c, t in self?.show(c, t) }
         engine.start()
-        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.tick() }
+        watchLevel()
+    }
+    var hadSafety = prefs.bool(forKey: "safetyActions")
+
+    // ---- The level file changes when you pick a mode, here or with `warmth set`. macOS tells the app, so nothing has to look every few seconds. ----
+    var levelWatch: DispatchSourceFileSystemObject?, settle: DispatchWorkItem?
+    func watchLevel() {
+        levelWatch?.cancel(); levelWatch = nil
+        let fd = open(levelFile, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let w = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .delete, .rename], queue: .main)
+        w.setEventHandler { [weak self] in self?.levelChanged() }
+        w.setCancelHandler { close(fd) }
+        w.resume(); levelWatch = w
+    }
+    func levelChanged() {
+        watchLevel(); rebuild()   // the script puts a new file in its place, so watch that one
+        // A moment later, so `warmth set` and a `warmth timer` right after it count as one change.
+        settle?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.tick(); self?.engine.kick() }
+        settle = w; DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: w)
+    }
+    // One timer for the next moment that matters: the end of the mode or the next change in the schedule. On the wall clock, so it is right after sleep too.
+    var alarm: DispatchSourceTimer?
+    func setAlarm() {
+        alarm?.cancel(); alarm = nil
+        let v = readValues(), until = readTimer(v)?.until ?? 0, w = week, now = Date()
+        guard readState(v).on else { return }
+        guard let at = [until > 0 ? Date(timeIntervalSince1970: Double(until)) : nil, w.paused ? nil : w.nextChange(after: now)].compactMap({ $0 }).min() else { return }
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(wallDeadline: .now() + max(0.1, at.timeIntervalSince(now)), leeway: .seconds(1))
+        t.setEventHandler { [weak self] in self?.tick() }
+        t.resume(); alarm = t
     }
     let engine = Engine()
     func applicationWillTerminate(_ n: Notification) { engine.stop() }
-    func menuWillOpen(_ m: NSMenu) { refresh() }
+    var menuOpen = false
+    func menuNeedsUpdate(_ m: NSMenu) { rebuildMenu() }
+    func menuWillOpen(_ m: NSMenu) { menuOpen = true; engine.kick() }
+    func menuDidClose(_ m: NSMenu) { menuOpen = false }
 
-    func tick() { checkTimer(); checkPlan() }   // the engine brings the temperature
-    func show(_ c: Double?, _ t: String) { chip = c.map { String(Int($0)) } ?? "?"; thermal = t; rebuild() }
-    func refresh() {
-        DispatchQueue.global().async {
-            let (c, t) = readSensors()
-            DispatchQueue.main.async { self.show(c, t) }
-        }
+    func tick() { checkTimer(); checkPlan(); setAlarm() }   // the engine brings the temperature
+    func show(_ c: Double?, _ t: String) {
+        if levelWatch == nil { watchLevel(); if levelWatch != nil { tick() } }   // the level file was gone for a moment
+        chip = c.map { String(Int($0)) } ?? "?"; thermal = t; rebuild()
     }
 
     // ---- Bar item: icon that grows with warmth, temperature, and the mode name if you want it ----
+    var drawn: [AnyHashable] = []   // what the pill shows now
     func rebuildBar() {
-        let s = readState()
+        let v = readValues(), s = readState(v), timed = (readTimer(v)?.until ?? 0) > 0
         guard let b = item.button else { return }
+        // Nothing new: leave the pill alone. Every choice that changes its looks must be in this list.
+        let want: [AnyHashable] = [s.on, s.level, timed, chip, darkBar, prefs.integer(forKey: "pill"), prefs.bool(forKey: "pillName"), pillIcon(), pillFill(), pillText(), pillOpacity()]
+        if want == drawn { return }
+        drawn = want
         if !s.on { b.image = nil; item.length = NSStatusItem.variableLength; b.title = "Warmth off"; return }
         let style = prefs.integer(forKey: "pill"), name = modeName(s.level)
         let text = (prefs.bool(forKey: "pillName") ? name + " · " : "") + "\(chip)°"
@@ -507,7 +613,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let title = NSAttributedString(string: text, attributes: [.font: rounded, .foregroundColor: fg])
         let mark = icon(pillIcon(), s.level, fg, unlit: style == 0 ? pill.unlit : nil, size: style == 3 ? 16 : 14)
         let ts = title.size(), h: CGFloat = 22, inner = ceil(mark.size.width) + (style == 3 ? 8 : ceil(ts.width) + 18)
-        let timed = (readTimer()?.until ?? 0) > 0, w = inner + (timed ? 11 : 0)   // room for the clock mark
+        let w = inner + (timed ? 11 : 0)   // room for the clock mark
         let image = NSImage(size: NSSize(width: w, height: h), flipped: false) { r in
             if style == 0 { pill.draw(r) }
             if timed { clockMark(NSPoint(x: w - (style == 3 ? 7 : 11), y: h / 2), fg) }
@@ -537,8 +643,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func showMenu() { item.menu = menu; item.button?.performClick(nil); item.menu = nil }
     func openPanel() {
-        closePanel(); refresh(); rebuild()
-        guard placePanel() else { return }
+        closePanel(); engine.watch(true); updateDial()
+        guard placePanel() else { engine.watch(false); return }
         panel.alphaValue = 0; panel.makeKeyAndOrderFront(nil)
         NSAnimationContext.runAnimationGroup { $0.duration = 0.16; panel.animator().alphaValue = 1 }
         outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.closePanel() }
@@ -554,21 +660,28 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return true
     }
     func closePanel() {
-        if let o = outside { NSEvent.removeMonitor(o); outside = nil }
+        if let o = outside { NSEvent.removeMonitor(o); outside = nil; engine.watch(false) }
         if panel.isVisible { panel.orderOut(nil) }
     }
 
+    // The pop-up and the menu cost nothing while they are closed: they are filled when they open.
     func rebuild() {
         rebuildBar()
+        if outside != nil { updateDial(); DispatchQueue.main.async { if self.outside != nil { self.placePanel() } } }   // open now. Asking the panel itself would create it.
+        for w in windows.values where w.appearance != look { w.appearance = look }
+        if menuOpen { rebuildMenu() }
+    }
+    func updateDial() {
+        func put<T: Equatable>(_ k: ReferenceWritableKeyPath<Dial, T>, _ v: T) { if dial[keyPath: k] != v { dial[keyPath: k] = v } }
+        let v = readValues(), s = readState(v), now = Date(), t = readTimer(v) ?? ModeTimer()
+        put(\.level, s.level); put(\.on, s.on); put(\.chip, Int(chip))
+        put(\.now, Limits(chip: s.chipMax, threads: s.threads, sims: s.sims, builds: s.builds))
+        put(\.schedule, week.summary(at: now))
+        put(\.timed, s.on && t.until > 0); put(\.picked, t.until > 0 ? t.until - t.from : 0)
+        put(\.done, t.done(now)); put(\.left, t.left(now)); put(\.after, modeName(goBack(s.level, t.until > 0 ? t.then : nil)))
+    }
+    func rebuildMenu() {
         let s = readState()
-        dial.level = s.level; dial.on = s.on; dial.chip = Int(chip)
-        dial.now = Limits(chip: s.chipMax, threads: s.threads, sims: s.sims, builds: s.builds)
-        dial.schedule = week.summary(at: Date())
-        let now = Date(), t = readTimer() ?? ModeTimer()
-        dial.timed = s.on && t.until > 0; dial.picked = t.until > 0 ? t.until - t.from : 0
-        dial.done = t.done(now); dial.left = t.left(now); dial.after = modeName(goBack(s.level, t.until > 0 ? t.then : nil))
-        if outside != nil { DispatchQueue.main.async { if self.outside != nil { self.placePanel() } } }   // open now. Asking the panel itself would create it.
-        for w in windows.values { w.appearance = look }
         menu.removeAllItems()
         func add(_ title: String, _ action: Selector?, _ key: String = "") -> NSMenuItem {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: key); i.target = self; menu.addItem(i); return i
@@ -596,7 +709,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // ---- Actions ----
-    @objc func toggle() { _ = run("warmth", [readState().on ? "off" : "on"]); checkTimer(); rebuild() }
+    @objc func toggle() { _ = run("warmth", [readState().on ? "off" : "on"]); tick(); rebuild() }
     @objc func resumeBuilds() { engine.resumeAll("Resume all in the menu") }
     @objc func setIcon(_ m: NSMenuItem) { prefs.set(m.representedObject as? Int ?? 1, forKey: "pillIcon") }
     @objc func pick(_ m: NSMenuItem) { choose(m.representedObject as? Int ?? 50) }
@@ -608,7 +721,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // How long the mode in use stays on, from now. 0 means it stays on.
     func stay(_ seconds: Int) {
         _ = run("warmth", seconds > 0 ? ["timer", String(seconds), String(goBack(readState().level))] : ["timer", "off"])
-        rebuild()
+        setAlarm(); rebuild()
     }
     func checkTimer() {
         let s = readState()
@@ -650,7 +763,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // ---- Schedule ----
     var week: Week {
         get { prefs.data(forKey: "week").flatMap { try? JSONDecoder().decode(Week.self, from: $0) } ?? Week() }
-        set { prefs.set(try? JSONEncoder().encode(newValue), forKey: "week"); checkPlan() }
+        set { prefs.set(try? JSONEncoder().encode(newValue), forKey: "week"); tick() }
     }
     // Acts only when a block starts or ends, so a level you pick by hand stays until the next change.
     func checkPlan() {
@@ -720,6 +833,11 @@ struct Week: Codable, Equatable {
     func block(at d: Date, _ cal: Calendar = .current) -> Block? {
         let c = cal.dateComponents([.weekday, .hour, .minute], from: d), m = c.hour! * 60 + c.minute!
         return blocks.first { $0.day == c.weekday! && $0.start <= m && m < $0.end }
+    }
+    // The next start or end of a block.
+    func nextChange(after d: Date, _ cal: Calendar = .current) -> Date? {
+        blocks.flatMap { b in [b.start, b.end].map { m in DateComponents(hour: m / 60 % 24, minute: m % 60, weekday: m == 1440 ? b.day % 7 + 1 : b.day) } }
+            .compactMap { cal.nextDate(after: d, matching: $0, matchingPolicy: .nextTime) }.min()
     }
     func summary(at d: Date, _ cal: Calendar = .current) -> String {
         if blocks.isEmpty { return "Not set" }
@@ -1190,6 +1308,8 @@ if CommandLine.arguments.contains("--test-plan") {
         ("weekday only", at(d(19, 12, 0)) == nil),
         ("same key all through one block", w.block(at: d(14, 9, 0), cal)?.key(d(14, 9, 0), cal) == w.block(at: d(14, 11, 59), cal)?.key(d(14, 11, 59), cal)),
         ("new key next week", w.block(at: d(15, 9, 0), cal)?.key(d(15, 9, 0), cal) != w.block(at: d(22, 9, 0), cal)?.key(d(22, 9, 0), cal)),
+        ("next change: a start, an end, the next week", [d(13, 12, 0), d(14, 6, 0), d(14, 12, 0), d(18, 17, 0)].map { w.nextChange(after: $0, cal) } == [d(13, 23, 0), d(14, 7, 0), d(14, 13, 0), d(20, 23, 0)]),
+        ("no blocks, no next change", Week().nextChange(after: d(13, 12, 0), cal) == nil),
         ("summary: next block", w.summary(at: d(13, 12, 0), cal).hasPrefix("Sleep at")),
         ("summary: next week", w.summary(at: d(18, 18, 0), cal).hasPrefix("Sleep Sun")),
         ("end at midnight", { var m = Week(); m.add(days: [7], start: 1320, end: 0, level: 15); return m.blocks.count == 1 && m.blocks[0].end == 1440 }())]
@@ -1232,10 +1352,26 @@ if CommandLine.arguments.contains("--test-safety") {
         ("impossible readings do nothing", play(n(125, 12), "serious").allSatisfy { $0 == .ok }),
         ("a jump over 20 starts again", play(n(60, 2) + n(97, 3), "fair").allSatisfy { $0 == .ok }),
         ("after a jump real heat still counts", play(n(60, 2) + n(97, 4), "fair").last == .danger),
-        ("sleep starts again", play(n(97, 6), "serious", every: 40).allSatisfy { $0 == .ok }),
+        ("sleep starts again", play(n(97, 6), "serious", every: 80).allSatisfy { $0 == .ok }),
+        ("the slow pace still counts", play(n(70, 3), every: 30).last == .warm),
         ("limit off: no warm or hot", play(n(90, 12), limit: nil).allSatisfy { $0 == .ok }),
         ("limit off: danger still counts", play(n(97, 3), "serious", limit: nil).last == .danger),
         ("cools down to ok", play(n(75, 8) + n(60, 1)).last == .ok)]
+    for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
+    exit(checks.allSatisfy(\.1) ? 0 : 1)
+}
+// Debug: `WarmthMenu --test-pace` checks how often the app looks at the Mac and quits.
+if CommandLine.arguments.contains("--test-pace") {
+    func p(_ chip: Double? = 45, calm: Bool = true, builds: Int = 0, limit: Int? = 68, safety: Bool = false, paused: Bool = false, watched: Bool = false, asleep: Bool = false, saving: Bool = false) -> Double? {
+        pace(chip: chip, calm: calm, builds: builds, limit: limit, safety: safety, paused: paused, watched: watched, asleep: asleep, saving: saving)
+    }
+    let checks: [(String, Bool)] = [
+        ("cool and idle: 30 s, on battery 60 s", p() == 30 && p(saving: true) == 60),
+        ("hot, a build, or the pop-up is open: 10 s", p(60) == 10 && p(builds: 1) == 10 && p(watched: true) == 10 && p(calm: false) == 10),
+        ("the screen sleeps: rest", p(asleep: true) == nil && p(70, builds: 2, asleep: true) == nil),
+        ("safety actions never rest", p(safety: true, asleep: true) == 30 && p(safety: true, saving: true) == 30 && p(paused: true, asleep: true) == 10),
+        ("safety actions near a low limit: 10 s", p(45, limit: 43, safety: true) == 10 && p(45, limit: 43) == 30),
+        ("no sensor: slow", p(nil) == 30)]
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
@@ -1244,7 +1380,7 @@ if fakeTemp != nil, home == getpwuid(getuid()).map({ String(cString: $0.pointee.
 let delegate = App()
 // Debug: `WarmthMenu --tips` prints the hover tips on the real menu items and quits.
 if CommandLine.arguments.contains("--tips") {
-    delegate.dial.limits = readLimits(); delegate.rebuild()
+    delegate.dial.limits = readLimits(); delegate.rebuildMenu()
     for i in delegate.menu.items where i.toolTip != nil { print("\(i.title): \(i.toolTip!)") }
     exit(0)
 }

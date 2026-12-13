@@ -17,6 +17,7 @@ The limit is advice for your own scripts: by default it does not touch the Mac. 
 | `warmth-gate.sh` | Claude Code hook: holds builds, tests and simulators while the Mac is too warm |
 | `connect-claude.sh` | Switches the server and the hook on or off |
 | `warmth-watchdog.sh` | Lets paused builds go on if the app crashes |
+| `EFFICIENCY.md` | What the app costs in the background, measured |
 
 ## Build and run
 
@@ -98,7 +99,7 @@ Pausing also needs the watchdog, which lets builds go on if the app crashes. It 
 
 ## For Claude and other tools
 
-The app writes `~/Library/Application Support/WarmthDial/thermal.json` every 10 seconds. If its `timestamp` is older than 30 seconds, the state is unknown: do not start heavy jobs. `mode_until` and `mode_after` tell when the mode ends and which level follows; they are `null` without a timer. `warmth status --json` gives the same fields, except `last_switch`, measured now.
+The app writes `~/Library/Application Support/WarmthDial/thermal.json` when a value changes and at least once a minute, but not while the screen sleeps. If its `timestamp` is older than `max_age_s` (90 seconds), the file says nothing about now: ask `warmth status --json`, which always measures. The Claude server does that by itself. `mode_until` and `mode_after` tell when the mode ends and which level follows; they are `null` without a timer. `warmth status --json` gives the same fields, except `last_switch`, measured now.
 
 Nothing is connected to Claude until you run one of these. Each one copies your settings file first, and `off` undoes it.
 
@@ -117,7 +118,8 @@ Nothing is connected to Claude until you run one of these. Each one copies your 
 - Settings are plain text files in your home folder, named `.nook-warmth-*`. Your own limits are in `.nook-warmth-limits`.
 - Forge goes back to Build by itself after 2 hours (1 or 4 in Settings).
 - The schedule changes the level when a block starts. After the block the level from before comes back.
-- `./WarmthMenu --test-plan` checks the schedule rules, `--test-safety` the safety rules.
+- The temperature is up to 30 seconds old while the Mac is cool, 60 on battery, 10 when it is hot or a build runs. Opening the pop-up reads it again.
+- `./WarmthMenu --test-plan` checks the schedule rules, `--test-safety` the safety rules, `--test-pace` how often it reads.
 
 ## Contributing
 

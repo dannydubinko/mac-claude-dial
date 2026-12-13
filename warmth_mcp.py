@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """Local MCP server for Warmth, over stdio. Standard library only, no network.
 
-It reads the app's status file. An old, missing or broken file means "unknown", and unknown never allows a heavy job.
+It reads the app's status file. When that is over 15 s old it asks `warmth status --json`, which measures now: the app looks less often
+while the Mac is cool, and rests while the screen sleeps. No app, or a broken answer, means "unknown", and unknown never allows a heavy job.
 Tools: warmth_status, warmth_can_start, warmth_report, and warmth_set (only with WARMTH_MCP_ALLOW_SET=1).
 """
 import fcntl
@@ -20,6 +21,7 @@ WARMTH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "warmth")
 PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 KINDS = ["build", "simulator", "thread"]
 MAX_NOTE, MAX_REPORTS = 200, 50
+FRESH_S = 15
 
 
 def is_number(v):
@@ -31,19 +33,36 @@ def read_status():
     try:
         with open(STATUS, encoding="utf-8") as f:
             s = json.loads(f.read(20000))
+        s, why = check(s)
+        if why != OLD:
+            return s, why
+        r = subprocess.run([WARMTH, "status", "--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+        s, why = check(json.loads(r.stdout))
+        if s and not s.get("app_pid"):
+            return None, "the Warmth app is not running"
+        return s, why
+    except FileNotFoundError:
+        return None, "there is no status file; the Warmth app may not be running"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, "the status file is not valid"
+
+
+OLD = "the status is old"
+
+
+def check(s):
+    """Returns (s, None) when it is valid and fresh, or (None, why not)."""
+    try:
         age = (datetime.now(timezone.utc) - datetime.strptime(s["timestamp"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)).total_seconds()
         if s["schema"] != 1:
             return None, "the status file has an unknown schema"
-        # 30 s is the most this server accepts, whatever the file says.
-        if not -5 <= age <= min(30, s["max_age_s"]):
-            return None, "the status is %d s old; the Warmth app may not be running" % age
+        if not -5 <= age <= FRESH_S:
+            return None, OLD
         if not isinstance(s["enabled"], bool) or not all(is_number(s[k]) for k in (
                 "chip_limit_c", "max_threads", "max_simulators", "max_builds", "simulators_booted", "xcodebuild_running")):
             return None, "the status file is not valid"
         return s, None
-    except FileNotFoundError:
-        return None, "there is no status file; the Warmth app may not be running"
-    except (OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         return None, "the status file is not valid"
 
 
