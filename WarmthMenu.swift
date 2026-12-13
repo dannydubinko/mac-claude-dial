@@ -54,10 +54,25 @@ func ink(on c: NSColor) -> NSColor {
     return l > 0.3 ? NSColor.black.withAlphaComponent(0.85) : .white
 }
 
+// The full pill. On a dark menu bar pure white and bright colours glare, so there the colours are deeper
+// and the moon and the number are a soft white with a little of the pill's own colour.
+struct PillColours {
+    var fill: [NSColor], fg: NSColor, moon = (lit: hex(0xfff6dc), dark: hex(0x15121c))
+    init(_ level: Int, stops: [NSColor], dark: Bool) {
+        fill = tile(stops, level)
+        if dark { fill = fill.map { $0.blended(withFraction: 0.24, of: .black) ?? $0 } }
+        fg = ink(onAll: fill)
+        guard dark else { return }
+        let light = NSColor.white.blended(withFraction: 0.2, of: fill[0]) ?? .white
+        if fg == .white { fg = light }
+        moon = (light, fill[0].blended(withFraction: 0.6, of: .black) ?? .black)
+    }
+}
+
 // Icon styles, all drawn in a 14 pt box. Each one fills up as the warmth number rises.
 let flatMoon = 8   // the moon in one colour with a thin ring: level tiles, Outline, Mono and Icon
 let iconStyles = ["Circle", "Arc", "Ripple", "Tide", "Moon", "Sun", "Orbit", "Pie"]
-func icon(_ style: Int, _ level: Int, _ ink: NSColor, size: CGFloat = 14) -> NSImage {
+func icon(_ style: Int, _ level: Int, _ ink: NSColor, size: CGFloat = 14, moon: (lit: NSColor, dark: NSColor) = (hex(0xfff6dc), hex(0x15121c))) -> NSImage {
     NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
         NSGraphicsContext.current?.cgContext.scaleBy(x: size / 14, y: size / 14)
         let f = CGFloat(max(0, min(100, level))) / 100, c = NSPoint(x: 7, y: 7)
@@ -83,7 +98,7 @@ func icon(_ style: Int, _ level: Int, _ ink: NSColor, size: CGFloat = 14) -> NSI
             NSGraphicsContext.saveGraphicsState(); circle(4.8).addClip()
             NSRect(x: 2.2, y: 2.2, width: 9.6, height: 9.6 * f).fill(); NSGraphicsContext.restoreGraphicsState()
         case 4: // Moon: effort level, thin crescent (Sleep) to almost full (Forge). Own colours, so it glows on any theme.
-            hex(0x15121c).setFill(); circle(6.8).fill(); hex(0xfff6dc).setFill()
+            moon.dark.setFill(); circle(6.8).fill(); moon.lit.setFill()
             let p = NSBezierPath(); p.appendArc(withCenter: c, radius: 6.2, startAngle: -90, endAngle: 90)
             let lit = 0.06 + 0.87 * f, k = 6.2 * (1 - 2 * lit), h: CGFloat = 0.5523
             p.curve(to: NSPoint(x: 7 + k, y: 7), controlPoint1: NSPoint(x: 7 + k * h, y: 13.2), controlPoint2: NSPoint(x: 7 + k, y: 7 + 6.2 * h))
@@ -189,6 +204,52 @@ func readSensors() -> (chip: Double?, thermal: String) {
     return (c, t)
 }
 
+// ---- Safety rules, without side effects. `WarmthMenu --test-safety` checks them. ----
+enum Stage: Int, Comparable {
+    case ok, warm, hot, danger
+    var word: String { ["ok", "warm", "hot", "danger"][rawValue] }
+    static func < (a: Stage, b: Stage) -> Bool { a.rawValue < b.rawValue }
+}
+struct SafetyRules {
+    struct Streak {
+        var count = 0, since = Date.distantPast
+        mutating func add(_ over: Bool, _ at: Date) { if !over { count = 0 } else { if count == 0 { since = at }; count += 1 } }
+        func holds(_ at: Date, for seconds: Double) -> Bool { count >= 3 && at.timeIntervalSince(since) >= seconds }
+    }
+    var last: Double?, lastAt = Date.distantPast
+    var warm = Streak(), hot = Streak(), danger = Streak()
+    // limit is nil while the warmth limit is off: then only the danger stage counts.
+    mutating func step(_ chip: Double?, _ thermal: String, limit: Int?, at: Date) -> Stage {
+        let before = last, gap = at.timeIntervalSince(lastAt)
+        guard let c = chip, (10...110).contains(c) else { last = nil; reset(); return .ok }
+        last = c; lastAt = at
+        // A jump over 20 C in one step may be a bad reading, and a long gap means the Mac slept: start counting again.
+        if let before, gap > 30 || abs(before - c) > 20 { reset(); return .ok }
+        let l = limit.map(Double.init) ?? .infinity, serious = thermal == "serious" || thermal == "critical"
+        warm.add(c > l, at); hot.add(c >= l + 5, at)
+        // Danger needs macOS to agree: 95 C with at least "fair", or macOS itself says "serious".
+        danger.add(serious || (c >= 95 && thermal == "fair"), at)
+        return danger.holds(at, for: 0) ? .danger : hot.holds(at, for: 60) ? .hot : warm.holds(at, for: 60) ? .warm : .ok
+    }
+    mutating func reset() { warm = Streak(); hot = Streak(); danger = Streak() }
+}
+
+let journalFile = supportDir + "/pause.json"
+let logFile = home + "/Library/Logs/WarmthDial.log"
+func log(_ text: String) {
+    let line = "\(ISO8601DateFormatter().string(from: Date())) \(text)\n"
+    try? FileManager.default.createDirectory(atPath: home + "/Library/Logs", withIntermediateDirectories: true)
+    if let size = (try? FileManager.default.attributesOfItem(atPath: logFile))?[.size] as? Int, size > 1_000_000 { rename(logFile, logFile + ".old") }
+    let fd = open(logFile, O_CREAT | O_APPEND | O_WRONLY | O_NOFOLLOW, 0o600)
+    if fd >= 0 { _ = line.withCString { write(fd, $0, strlen($0)) }; close(fd) }
+}
+
+// Test mode: WARMTH_FAKE_TEMP=97 [WARMTH_FAKE_THERMAL=serious] WARMTH_TEST_NAMES=some-dummy. It needs its own HOME,
+// touches only processes with the test names, and only logs what it would do to simulators.
+let environment = ProcessInfo.processInfo.environment
+let fakeTemp = environment["WARMTH_FAKE_TEMP"].flatMap(Double.init)
+let heavyNames: Set<String> = fakeTemp == nil ? ["xcodebuild", "swift-frontend"] : Set((environment["WARMTH_TEST_NAMES"] ?? "").split(separator: ",").map(String.init))
+
 // Samples the Mac every 10 s on its own queue, so a busy window never delays it.
 final class Engine {
     let queue = DispatchQueue(label: "warmth.engine", qos: .userInitiated)
@@ -198,6 +259,7 @@ final class Engine {
     var publish: (Double?, String) -> Void = { _, _ in }
 
     func start() {
+        log("start"); resumeAll("Warmth started")
         // Without this macOS may slow the timer of an app that has no window.
         awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Warmth heartbeat")
         for s in [SIGTERM, SIGINT] {
@@ -212,7 +274,14 @@ final class Engine {
         t.resume(); timer = t
     }
     func step() {
-        let (chip, thermal) = readSensors()
+        if let until = pausedUntil, Date() >= until { resumeAll("90 seconds are over") }   // first, whatever happens below
+        var (chip, thermal) = readSensors()
+        if let f = fakeTemp { chip = f; thermal = environment["WARMTH_FAKE_THERMAL"] ?? thermal }
+        let s = readState(), now = Date()
+        let next = rules.step(chip, thermal, limit: s.on ? s.chipMax : nil, at: now)
+        if next != stage { log("stage \(next.word): chip \(chip.map { String(Int($0)) } ?? "?")C, limit \(s.chipMax)C, thermal \(thermal)") }
+        stage = next
+        if prefs.bool(forKey: "safetyActions") { act(now, allowed: s.sims) }
         writeStatus(chip, thermal)
         DispatchQueue.main.async { self.publish(chip, thermal) }
     }
@@ -231,18 +300,98 @@ final class Engine {
             "safety": safetyWord, "app_pid": Int(getpid())
         ])
     }
-    var safetyWord: String { "ok" }
+    var safetyWord: String { pausedUntil != nil ? "paused" : stage.word }   // call with the lock held
+
+    // ---- Safety actions. They never quit an app, delete a file or erase a simulator. ----
+    var rules = SafetyRules(), stage = Stage.ok
+    var pausedUntil: Date?, quietUntil = Date.distantPast          // quiet: no new pause for 5 minutes after one
+    var lastSims = [Stage: Date]()                                 // the same step at most every 5 minutes
+    let simQueue = DispatchQueue(label: "warmth.simulators")
+    func act(_ now: Date, allowed: Int) {
+        if stage == .danger { pause(now) }
+        if stage >= .hot {
+            for p in myProcesses(heavyNames) where p.nice < 10 { if setpriority(PRIO_PROCESS, id_t(p.pid), 10) == 0 { log("lower priority: \(p.name) \(p.pid)") } }
+        }
+        let step = min(stage, .hot)
+        guard step >= .warm, now.timeIntervalSince(lastSims[step] ?? .distantPast) >= 300 else { return }
+        lastSims[step] = now
+        simQueue.async { self.shutDownSimulators(keep: step == .hot ? 0 : allowed, step) }
+    }
+    func shutDownSimulators(keep: Int, _ step: Stage) {
+        var booted: [(id: String, at: String)] = []
+        if let d = try? JSONSerialization.jsonObject(with: Data(xcrun(["simctl", "list", "devices", "booted", "-j"]).utf8)) as? [String: Any], let all = d["devices"] as? [String: [[String: Any]]] {
+            for x in all.values.joined() where x["state"] as? String == "Booted" { if let id = x["udid"] as? String { booted.append((id, x["lastBootedAt"] as? String ?? "")) } }
+        }
+        let extra = booted.sorted { $0.at > $1.at }.dropFirst(keep)   // the newest ones stay
+        for x in extra {
+            if fakeTemp != nil { log("test mode, would shut down simulator \(x.id)"); continue }
+            log("shut down simulator \(x.id)"); _ = xcrun(["simctl", "shutdown", x.id])
+        }
+        let sims = extra.isEmpty ? "" : " Shut down \(plural(extra.count, "simulator"))."
+        tell(step == .hot ? "The Mac is too hot.\(sims) Builds run at low priority." : "The Mac is over its warmth limit.\(sims)")
+    }
+    func xcrun(_ args: [String]) -> String {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun"); p.arguments = args
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return "" }
+        let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+        return String(decoding: d, as: UTF8.self)
+    }
+    func tell(_ text: String) {
+        log("notify: \(text)")
+        if fakeTemp == nil { DispatchQueue.main.async { (NSApp.delegate as? App)?.notify(text) } }
+    }
+
+    // A paused build needs the watchdog: without it a crash of this app would leave the build frozen.
+    let watchdogPlist = home + "/Library/LaunchAgents/local.warmthwatchdog.plist"
+    // Freezes builds for at most 90 s. The journal is written before the first signal, so a crash can always be undone.
+    func pause(_ now: Date) {
+        lock.lock(); defer { lock.unlock() }
+        guard !closing, prefs.bool(forKey: "safetyActions"), pausedUntil != nil || now >= quietUntil else { return }   // asked again: the switch may be off since the sample
+        let old = journal(), new = myProcesses(heavyNames).filter { p in !old.contains { $0.pid == p.pid && $0.startS == p.startS && $0.startUS == p.startUS } }
+        guard !new.isEmpty else { return }
+        guard FileManager.default.fileExists(atPath: watchdogPlist) else { log("watchdog is not installed, so no pause"); return }
+        let first = pausedUntil == nil, until = pausedUntil ?? now.addingTimeInterval(90)
+        guard writePrivate(journalFile, ["schema": 1, "until_s": Int(until.timeIntervalSince1970),
+                                         "processes": (old + new).map { ["pid": Int($0.pid), "start_s": $0.startS, "start_us": $0.startUS] as [String: Any] }]) else { log("no journal, so no pause"); return }
+        pausedUntil = until
+        if first {   // on time, even if a sample hangs. step() and the watchdog are the backups.
+            DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 89.5) { [weak self] in
+                guard let self else { return }
+                lock.lock(); defer { lock.unlock() }
+                if pausedUntil == until { resumeAll("90 seconds are over") }
+            }
+        }
+        for p in new where same(p) { kill(p.pid, SIGSTOP); log("paused \(p.name) \(p.pid)") }
+        if first { tell("Danger: the Mac is very hot. Builds are paused for up to 90 seconds.") }
+    }
+    func same(_ p: Proc) -> Bool { proc(p.pid).map { $0.startS == p.startS && $0.startUS == p.startUS } ?? false }
+    func journal() -> [Proc] {
+        guard let d = FileManager.default.contents(atPath: journalFile), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
+        return (j["processes"] as? [[String: Any]] ?? []).compactMap {
+            guard let p = $0["pid"] as? Int, let pid = pid_t(exactly: p), let a = $0["start_s"] as? UInt64, let b = $0["start_us"] as? UInt64 else { return nil }
+            return Proc(pid: pid, startS: a, startUS: b, name: "", nice: 0)
+        }
+    }
+    func resumeAll(_ why: String) {
+        lock.lock(); defer { lock.unlock() }
+        let all = journal()
+        for p in all where same(p) { kill(p.pid, SIGCONT); log("resumed \(p.pid): \(why)") }
+        unlink(journalFile)
+        if pausedUntil != nil || !all.isEmpty { quietUntil = Date().addingTimeInterval(300) }
+        pausedUntil = nil
+    }
     // Quit, log out or SIGTERM.
     func stop() {
-        lock.lock(); let first = !closing; closing = true; lock.unlock()
-        if first { writeStatus(nil, "unknown", last: true) }
+        lock.lock(); let first = !closing; closing = true; resumeAll("Warmth quits"); lock.unlock()
+        if first { log("quit"); writeStatus(nil, "unknown", last: true) }
     }
 }
 
 // Saved choices. The views use the same keys with @AppStorage.
 let prefs = UserDefaults.standard
 let detailNames = ["Detailed", "Simple", "Compact"], lookNames = ["Vivid", "Spotlight", "Graphite"], pillNames = ["Full", "Outline", "Mono", "Icon"]
-let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "icon": 4, "pillName": false, "forgeNotify": true, "forgeHours": 2]
+let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "icon": 4, "pillName": false, "forgeNotify": true, "forgeHours": 2, "safetyActions": false]   // safety actions stay off until the user switches them on
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -293,12 +442,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let text = (prefs.bool(forKey: "pillName") ? name + " · " : "") + "\(chip)°"
         let size: CGFloat = 11.5, font = NSFont.systemFont(ofSize: size, weight: .bold)
         let rounded = font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) } ?? font
-        let colours = tile(themeStops(), s.level)
         drawnDark = darkBar
+        let pill = PillColours(s.level, stops: themeStops(), dark: drawnDark), colours = style == 0 ? pill.fill : tile(themeStops(), s.level)
         // Mono and Icon are template images, so macOS colours them like its own icons.
-        let fg = style == 0 ? ink(onAll: colours) : style == 1 && drawnDark ? .white : .black
+        let fg = style == 0 ? pill.fg : style == 1 && drawnDark ? .white : .black
         let title = NSAttributedString(string: text, attributes: [.font: rounded, .foregroundColor: fg])
-        let mark = icon(style != 0 && iconIndex == 4 ? flatMoon : iconIndex, s.level, fg, size: style == 3 ? 16 : 14)
+        let mark = icon(style != 0 && iconIndex == 4 ? flatMoon : iconIndex, s.level, fg, size: style == 3 ? 16 : 14, moon: pill.moon)
         let ts = title.size(), h: CGFloat = 22, w = style == 3 ? 24 : ceil(ts.width) + 32
         let image = NSImage(size: NSSize(width: w, height: h), flipped: false) { r in
             if style == 3 { mark.draw(in: NSRect(x: 4, y: 3, width: 16, height: 16)); return true }
@@ -376,12 +525,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ii.image = img; ii.representedObject = i; ii.state = iconIndex == i ? .on : .off; icons.addItem(ii)
         }
         add("Menu bar icon: \(iconStyles[iconIndex])", nil).submenu = icons
+        _ = add("Resume all", #selector(resumeBuilds))
         _ = add("Settings…", #selector(openSettings), ",")
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
     // ---- Actions ----
     @objc func toggle() { _ = run("warmth", [readState().on ? "off" : "on"]); rebuild() }
+    @objc func resumeBuilds() { engine.resumeAll("Resume all in the menu") }
     @objc func setIcon(_ m: NSMenuItem) { prefs.set(m.representedObject as? Int ?? 4, forKey: "icon") }
     @objc func pick(_ m: NSMenuItem) { choose(m.representedObject as? Int ?? 50) }
     func choose(_ v: Int) {
@@ -532,6 +683,7 @@ struct SettingsView: View {
     @AppStorage("pillName") private var pillName = false
     @AppStorage("forgeNotify") private var forgeNotify = true
     @AppStorage("forgeHours") private var forgeHours = 2
+    @AppStorage("safetyActions") private var safetyActions = false
     @State private var login = false
     static let loginFile = home + "/Library/LaunchAgents/local.warmthmenu.plist"
     func choice(_ title: String, _ names: [String], _ value: Binding<Int>) -> some View {
@@ -551,6 +703,11 @@ struct SettingsView: View {
                 choice("Menu bar pill", pillNames, $pill)
                 choice("Colours", themes.map(\.name), $theme)
                 Toggle("Show mode name in the menu bar", isOn: $pillName).disabled(pill == 3)
+            }
+            Section {
+                Toggle("Safety actions", isOn: $safetyActions).onChange(of: safetyActions) { _, on in if !on { app.engine.resumeAll("safety actions switched off") } }
+            } footer: {
+                Text("Over the limit for a minute: extra simulators shut down. 5°C over: all simulators shut down and builds get low priority. Danger: builds pause for up to 90 seconds, then go on. Pausing also needs the watchdog: ./install-login-item.sh --watchdog")
             }
             Section("Forge") {
                 Toggle("Notify when Forge ends", isOn: $forgeNotify)
@@ -821,7 +978,7 @@ struct PanelSample: View {
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 prefs.register(defaults: defaultPrefs)
-// Debug: `WarmthMenu --sheet out.png` draws every icon style in every mode. No menu bar item, nothing changes.
+// Debug: `WarmthMenu --sheet out.png` draws every icon style in every mode, with `--dark-bar` as on a dark menu bar. No menu bar item, nothing changes.
 let sheetTheme = max(0, min(themes.count - 1, UserDefaults.standard.integer(forKey: "theme")))
 func drawSheet(_ path: String) {
     let cw: CGFloat = 78, rh: CGFloat = 34, left: CGFloat = 84, top: CGFloat = 30
@@ -836,15 +993,15 @@ func drawSheet(_ path: String) {
         let y = h - top - rh * CGFloat(i + 1) + 6
         put(n, 14, y + 4, .white)
         for (j, m) in modes.enumerated() {
-            let cs = tile(themes[sheetTheme].stops, m.value), fg = ink(onAll: cs), x = left + cw * CGFloat(j)
+            let pc = PillColours(m.value, stops: themes[sheetTheme].stops, dark: CommandLine.arguments.contains("--dark-bar")), cs = pc.fill, fg = pc.fg, x = left + cw * CGFloat(j)
             NSGradient(colors: cs)?.draw(in: NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 52, height: 22), xRadius: 9, yRadius: 9), angle: -35)
-            icon(i, m.value, fg).draw(in: NSRect(x: x + 6, y: y + 4, width: 14, height: 14)); put("56°", x + 23, y + 4, fg)
+            icon(i, m.value, fg, moon: pc.moon).draw(in: NSRect(x: x + 6, y: y + 4, width: 14, height: 14)); put("56°", x + 23, y + 4, fg)
         }
     }
     NSGraphicsContext.restoreGraphicsState()
     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
 }
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--sheet" { drawSheet(CommandLine.arguments[2]); exit(0) }
+if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--sheet" { drawSheet(CommandLine.arguments[2]); exit(0) }
 // Debug: `WarmthMenu --test-plan` checks the schedule rules and quits.
 if CommandLine.arguments.contains("--test-plan") {
     var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
@@ -870,6 +1027,35 @@ if CommandLine.arguments.contains("--test-plan") {
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
+// Debug: `WarmthMenu --test-safety` checks the safety rules and quits.
+if CommandLine.arguments.contains("--test-safety") {
+    // Feeds one reading every 10 s and returns the stage after each.
+    func play(_ xs: [Double?], _ thermal: String = "nominal", limit: Int? = 68, every: Double = 10) -> [Stage] {
+        var r = SafetyRules(); let t = Date(timeIntervalSince1970: 0)
+        return xs.enumerated().map { r.step($1, thermal, limit: limit, at: t.addingTimeInterval(Double($0) * every)) }
+    }
+    func n(_ c: Double?, _ k: Int) -> [Double?] { Array(repeating: c, count: k) }
+    let checks: [(String, Bool)] = [
+        ("at the limit is ok", play(n(68, 12)).allSatisfy { $0 == .ok }),
+        ("warm after one minute, not before", play(n(70, 8)).map(\.rawValue) == [0, 0, 0, 0, 0, 0, 1, 1]),
+        ("hot after one minute, 5 over", play(n(73, 8)).map(\.rawValue) == [0, 0, 0, 0, 0, 0, 2, 2]),
+        ("a short peak does nothing", play(n(75, 5) + n(60, 1) + n(75, 5)).allSatisfy { $0 == .ok }),
+        ("danger on the third reading", play(n(97, 4), "fair").map(\.rawValue) == [0, 0, 3, 3]),
+        ("95 needs macOS to agree", !play(n(97, 12), "nominal").contains(.danger)),
+        ("serious is danger", play(n(80, 3), "serious").last == .danger),
+        ("no sensor, no action", play(n(nil, 12), "serious").allSatisfy { $0 == .ok }),
+        ("impossible readings do nothing", play(n(125, 12), "serious").allSatisfy { $0 == .ok }),
+        ("a jump over 20 starts again", play(n(60, 2) + n(97, 3), "fair").allSatisfy { $0 == .ok }),
+        ("after a jump real heat still counts", play(n(60, 2) + n(97, 4), "fair").last == .danger),
+        ("sleep starts again", play(n(97, 6), "serious", every: 40).allSatisfy { $0 == .ok }),
+        ("limit off: no warm or hot", play(n(90, 12), limit: nil).allSatisfy { $0 == .ok }),
+        ("limit off: danger still counts", play(n(97, 3), "serious", limit: nil).last == .danger),
+        ("cools down to ok", play(n(75, 8) + n(60, 1)).last == .ok)]
+    for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
+    exit(checks.allSatisfy(\.1) ? 0 : 1)
+}
+// A fake temperature must never reach the real status file or real builds.
+if fakeTemp != nil, home == getpwuid(getuid()).map({ String(cString: $0.pointee.pw_dir) }) { print("WARMTH_FAKE_TEMP needs its own HOME"); exit(2) }
 let delegate = App()
 // Debug: `WarmthMenu --tips` prints the hover tips on the real menu items and quits.
 if CommandLine.arguments.contains("--tips") {
