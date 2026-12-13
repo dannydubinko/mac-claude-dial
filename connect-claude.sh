@@ -35,7 +35,7 @@ case "${1:-} ${2:-}" in
   "--hook on")
     mkdir -p "$(dirname "$hook")"
     sed "s|WARMTH_PATH|$dir/warmth|" "$dir/warmth-gate.sh" > "$hook"; chmod 700 "$hook"
-    merge "$settings" ".hooks.PreToolUse = ((.hooks.PreToolUse // []) | $ours) + [{matcher: \"Bash\", hooks: [{type: \"command\", command: \$c, timeout: 20}]}]" --arg c "\"$hook\""
+    merge "$settings" ".hooks.PreToolUse = ((.hooks.PreToolUse // []) | $ours) + [{matcher: \"Bash\", hooks: [{type: \"command\", command: \$c, timeout: 10}]}]" --arg c "\"$hook\""
     echo "Gate is on: new heavy jobs in Claude Code wait while the Mac is too warm." ;;
   "--hook off")
     merge "$settings" "if .hooks.PreToolUse then .hooks.PreToolUse |= ($ours) else . end | if .hooks.PreToolUse == [] then del(.hooks.PreToolUse) else . end | if .hooks == {} then del(.hooks) else . end"

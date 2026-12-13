@@ -20,8 +20,8 @@ grep -qvE 'xcodebuild[[:space:]]+-(version|list|showsdks|showBuildSettings|showd
 
 warmth=${WARMTH_BIN:-WARMTH_PATH}
 [[ -x $warmth ]] || exit 0
-# At most 15 s, then let it run. macOS has no `timeout`, perl's alarm does the same.
-/usr/bin/perl -e 'alarm 15; exec @ARGV' "$warmth" go >/dev/null 2>&1
+# At most 8 s, then let it run. macOS has no `timeout`, perl's alarm does the same.
+/usr/bin/perl -e 'alarm 8; exec @ARGV' "$warmth" go >/dev/null 2>&1
 [[ $? == 1 ]] || exit 0   # only a clear "hold" blocks
 
 echo "Warmth: the Mac is too warm or too busy for a new heavy job. Do light work (reading, editing) and try again in a few minutes. '$warmth' shows the limits. Do not go around this hold; if it lasts, tell the user." >&2
