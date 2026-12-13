@@ -27,9 +27,9 @@ func tip(_ m: Mode, _ l: Limits?) -> String {
     return t
 }
 
-// Colour themes: stops from cool to hot. The pill colour floats along the stops with the warmth number.
+// Panel colours: stops from cool to hot. The colour floats along the stops with the warmth number. The pill has its own colours below.
 let themes: [(name: String, stops: [NSColor])] = [
-    ("Dusk", [0x1f3a8a, 0x4338ca, 0x8b3fd1, 0xd63fa6, 0xf0405a].map(hex)),
+    ("Midnight", [0x1f3a8a, 0x4338ca, 0x8b3fd1, 0xd63fa6, 0xf0405a].map(hex)),
     ("Prism", [0x4f8fe8, 0x3fb68b, 0xe6c43a, 0xee8a2b, 0xe0442f].map(hex)),
     ("Pulse", [0x2fb36b, 0x8fc23a, 0xe6c43a, 0xee8a2b, 0xe0442f].map(hex))
 ]
@@ -54,79 +54,67 @@ func ink(on c: NSColor) -> NSColor {
     return l > 0.3 ? NSColor.black.withAlphaComponent(0.85) : .white
 }
 
-// The full pill. On a dark menu bar pure white and bright colours glare, so there the colours are deeper
-// and the moon and the number are a soft white with a little of the pill's own colour.
-struct PillColours {
-    var fill: [NSColor], fg: NSColor, moon = (lit: hex(0xfff6dc), dark: hex(0x15121c))
-    init(_ level: Int, stops: [NSColor], dark: Bool) {
-        fill = tile(stops, level)
-        if dark { fill = fill.map { $0.blended(withFraction: 0.24, of: .black) ?? $0 } }
-        fg = ink(onAll: fill)
-        guard dark else { return }
-        let light = NSColor.white.blended(withFraction: 0.2, of: fill[0]) ?? .white
-        if fg == .white { fg = light }
-        moon = (light, fill[0].blended(withFraction: 0.6, of: .black) ?? .black)
+// The menu bar pill. Every look is dark, with no pure white. `lit` and `unlit` are the parts of the icon.
+let pillColours = ["Graphite", "Smoked", "Deep dusk", "Ember", "Plum", "Mono", "Midnight"]
+struct Pill {
+    var fill: [NSColor], edge: NSColor?, text: NSColor, lit = hex(0xe6dff0), unlit = NSColor.white.withAlphaComponent(0.18)
+    init(_ look: Int, _ level: Int) {
+        // Colours given for level 35, 75 and 100. In between they blend, and below 35 they stay the first one.
+        func at(_ a: Int, _ b: Int, _ c: Int) -> NSColor {
+            let l = CGFloat(max(35, min(100, level)))
+            return (l < 75 ? hex(a).blended(withFraction: (l - 35) / 40, of: hex(b)) : hex(b).blended(withFraction: (l - 75) / 25, of: hex(c))) ?? hex(b)
+        }
+        switch look {
+        case 1: fill = [hex(0x33333c)]; text = hex(0xc8c8d4); edge = .white.withAlphaComponent(0.165)
+        case 2: fill = tile([0x1f2a5c, 0x3a2468, 0x5a2560, 0x7a2850].map(hex), level); text = hex(0xd9d2f0)
+        case 3: fill = [at(0x2e2a2c, 0x3d2a2a, 0x4d2424)]; text = at(0xf0c9a0, 0xffa97a, 0xff7d6b)
+        case 4: fill = [at(0x2b2236, 0x3a2340, 0x4a2342)]; text = at(0xc9b5e8, 0xe3a6e0, 0xff9fc0)
+        case 5: fill = [hex(0x2a2a30)]; text = hex(0xcfcfd8)
+        case 6: // the Midnight panel colours, a little darker
+            fill = tile(themes[0].stops, level).map { $0.blended(withFraction: 0.24, of: .black) ?? $0 }
+            text = NSColor.white.blended(withFraction: 0.2, of: fill[0]) ?? hex(0xe6dff0)
+        default: // Graphite: only the icon and the number carry colour
+            fill = [hex(0x2c2c34)]; text = at(0xa9b4ff, 0xc9a2ff, 0xff8fb0); edge = .white.withAlphaComponent(0.12); lit = text
+        }
+    }
+    func draw(_ r: NSRect) {
+        let p = NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9)
+        NSGradient(colors: fill.count > 1 ? fill : [fill[0], fill[0]])?.draw(in: p, angle: -35)
+        if let edge { let e = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 8.5, yRadius: 8.5); e.lineWidth = 1; edge.setStroke(); e.stroke() }
     }
 }
+func pillColour() -> Int { max(0, min(pillColours.count - 1, UserDefaults.standard.integer(forKey: "pillColour"))) }
+func pillIcon() -> Int { max(0, min(iconStyles.count - 1, UserDefaults.standard.integer(forKey: "pillIcon"))) }
 
-// Icon styles, all drawn in a 14 pt box. Each one fills up as the warmth number rises.
-let flatMoon = 8   // the moon in one colour with a thin ring: level tiles, Outline, Mono and Icon
-let iconStyles = ["Circle", "Arc", "Ripple", "Tide", "Moon", "Sun", "Orbit", "Pie"]
-func icon(_ style: Int, _ level: Int, _ ink: NSColor, size: CGFloat = 14, moon: (lit: NSColor, dark: NSColor) = (hex(0xfff6dc), hex(0x15121c))) -> NSImage {
-    NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
+// Icon styles, 14 pt high (Dots is 20 wide). Each one fills up evenly with the warmth number.
+let iconStyles = ["Gauge", "Ring", "Bars", "Dots"]
+func icon(_ style: Int, _ level: Int, _ lit: NSColor, unlit: NSColor? = nil, size: CGFloat = 14) -> NSImage {
+    NSImage(size: NSSize(width: style == 3 ? size * 20 / 14 : size, height: size), flipped: false) { _ in
         NSGraphicsContext.current?.cgContext.scaleBy(x: size / 14, y: size / 14)
-        let f = CGFloat(max(0, min(100, level))) / 100, c = NSPoint(x: 7, y: 7)
-        let faint = ink.withAlphaComponent(ink.alphaComponent * 0.35)
-        func circle(_ r: CGFloat) -> NSBezierPath { NSBezierPath(ovalIn: NSRect(x: 7 - r, y: 7 - r, width: r * 2, height: r * 2)) }
-        func ring(_ r: CGFloat, _ w: CGFloat, _ col: NSColor) { let p = circle(r); p.lineWidth = w; col.setStroke(); p.stroke() }
-        // Clockwise sweep starting at `from` degrees.
-        func sweep(_ r: CGFloat, _ w: CGFloat, _ from: CGFloat, _ degrees: CGFloat, _ col: NSColor) {
-            let p = NSBezierPath(); p.appendArc(withCenter: c, radius: r, startAngle: from, endAngle: from - degrees, clockwise: true)
-            p.lineWidth = w; p.lineCapStyle = .round; col.setStroke(); p.stroke()
+        let n = max(1, min(100, level)), f = CGFloat(n) / 100
+        let off = unlit ?? lit.withAlphaComponent(lit.alphaComponent * 0.3)
+        func count(_ parts: Int) -> Int { (n * parts + 99) / 100 }   // rounded up, so at least one part is lit
+        // Clockwise from `from` degrees.
+        func sweep(_ c: NSPoint, _ r: CGFloat, _ w: CGFloat, _ from: CGFloat, _ degrees: CGFloat, _ cap: NSBezierPath.LineCapStyle, _ col: NSColor) {
+            let p = NSBezierPath()
+            if degrees >= 360 { p.appendOval(in: NSRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)) }
+            else { p.appendArc(withCenter: c, radius: r, startAngle: from, endAngle: from - degrees, clockwise: true) }
+            p.lineWidth = w; p.lineCapStyle = cap; col.setStroke(); p.stroke()
         }
-        func at(_ r: CGFloat, _ deg: CGFloat) -> NSPoint { NSPoint(x: 7 + r * cos(deg * .pi / 180), y: 7 + r * sin(deg * .pi / 180)) }
-        ink.setFill()
         switch style {
-        case 1: // Arc: a gauge open at the bottom
-            sweep(5.6, 2.2, 225, 270, faint); sweep(5.6, 2.2, 225, max(1, 270 * f), ink)
-        case 2: // Ripple: rings light up outward from the centre
-            circle(1.6).fill()
-            func glow(_ lo: CGFloat, _ hi: CGFloat) -> NSColor { ink.withAlphaComponent(ink.alphaComponent * (0.25 + 0.75 * max(0, min(1, (f - lo) / (hi - lo))))) }
-            ring(3.8, 1.2, glow(0.05, 0.55)); ring(6.2, 1.2, glow(0.5, 1))
-        case 3: // Tide: liquid rises in a glass circle
-            ring(6.2, 1.2, ink)
-            NSGraphicsContext.saveGraphicsState(); circle(4.8).addClip()
-            NSRect(x: 2.2, y: 2.2, width: 9.6, height: 9.6 * f).fill(); NSGraphicsContext.restoreGraphicsState()
-        case 4: // Moon: effort level, thin crescent (Sleep) to almost full (Forge). Own colours, so it glows on any theme.
-            moon.dark.setFill(); circle(6.8).fill(); moon.lit.setFill()
-            let p = NSBezierPath(); p.appendArc(withCenter: c, radius: 6.2, startAngle: -90, endAngle: 90)
-            let lit = 0.06 + 0.87 * f, k = 6.2 * (1 - 2 * lit), h: CGFloat = 0.5523
-            p.curve(to: NSPoint(x: 7 + k, y: 7), controlPoint1: NSPoint(x: 7 + k * h, y: 13.2), controlPoint2: NSPoint(x: 7 + k, y: 7 + 6.2 * h))
-            p.curve(to: NSPoint(x: 7, y: 0.8), controlPoint1: NSPoint(x: 7 + k, y: 7 - 6.2 * h), controlPoint2: NSPoint(x: 7 + k * h, y: 0.8))
-            p.fill()
-        case flatMoon:
-            ring(5.9, 0.9, ink.withAlphaComponent(ink.alphaComponent * 0.5))
-            let p = NSBezierPath(); p.appendArc(withCenter: c, radius: 5.9, startAngle: -90, endAngle: 90)
-            let k = 5.9 * (1 - 2 * (0.06 + 0.87 * f)), h: CGFloat = 0.5523
-            p.curve(to: NSPoint(x: 7 + k, y: 7), controlPoint1: NSPoint(x: 7 + k * h, y: 12.9), controlPoint2: NSPoint(x: 7 + k, y: 7 + 5.9 * h))
-            p.curve(to: NSPoint(x: 7, y: 1.1), controlPoint1: NSPoint(x: 7 + k, y: 7 - 5.9 * h), controlPoint2: NSPoint(x: 7 + k * h, y: 1.1))
-            p.fill()
-        case 5: // Sun: core and rays grow
-            circle(1.6 + 1.6 * f).fill()
-            for i in 0..<8 {
-                let p = NSBezierPath(), d = CGFloat(i) * 45; p.move(to: at(4.4, d)); p.line(to: at(4.6 + 1.8 * f, d))
-                p.lineWidth = 1.3; p.lineCapStyle = .round; ink.setStroke(); p.stroke()
+        case 0: // Gauge: a 240 degree arc, open at the bottom, fills from the bottom left
+            let c = NSPoint(x: 7, y: 5.6)
+            sweep(c, 5.6, 2.3, 210, 240, .round, off); sweep(c, 5.6, 2.3, 210, 240 * f, .round, lit)
+        case 2: // Bars: four rising bars
+            for i in 0..<4 {
+                (i < count(4) ? lit : off).setFill()
+                NSBezierPath(roundedRect: NSRect(x: 0.4 + CGFloat(i) * 3.6, y: 1, width: 2.4, height: 4 + CGFloat(i) * 8 / 3), xRadius: 1, yRadius: 1).fill()
             }
-        case 6: // Orbit: a planet travels round the ring
-            ring(5, 1.1, faint); sweep(5, 1.1, 90, max(1, 330 * f), ink); circle(1.4).fill()
-            let q = at(5, 90 - 330 * f); NSBezierPath(ovalIn: NSRect(x: q.x - 1.9, y: q.y - 1.9, width: 3.8, height: 3.8)).fill()
-        case 7: // Pie: the slice opens clockwise
-            ring(6.2, 1.2, ink)
-            if f >= 1 { circle(4.6).fill() } else {
-                let p = NSBezierPath(); p.move(to: c); p.appendArc(withCenter: c, radius: 4.6, startAngle: 90, endAngle: 90 - 360 * f, clockwise: true); p.close(); p.fill()
-            }
-        default: // Circle: the disc grows inside its ring
-            ring(6.2, 1.2, ink); circle(1.5 + 5 * f).fill()
+        case 3: // Dots: five in a row
+            for i in 0..<5 { (i < count(5) ? lit : off).setFill(); NSBezierPath(ovalIn: NSRect(x: CGFloat(i) * 4.25, y: 5.5, width: 3, height: 3)).fill() }
+        default: // Ring: fills from the top. Flat ends, so the fill is exact.
+            let c = NSPoint(x: 7, y: 7)
+            sweep(c, 5.5, 2.5, 90, 360, .butt, off); sweep(c, 5.5, 2.5, 90, 360 * f, .butt, lit)
         }
         return true
     }
@@ -390,14 +378,13 @@ final class Engine {
 
 // Saved choices. The views use the same keys with @AppStorage.
 let prefs = UserDefaults.standard
-let detailNames = ["Detailed", "Simple", "Compact"], lookNames = ["Vivid", "Spotlight", "Graphite"], pillNames = ["Full", "Outline", "Mono", "Icon"]
-let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "icon": 4, "pillName": false, "forgeNotify": true, "forgeHours": 2, "safetyActions": false]   // safety actions stay off until the user switches them on
+let detailNames = ["Detailed", "Simple", "Compact"], lookNames = ["Vivid", "Spotlight", "Graphite"], pillNames = ["Full", "Outline", "Plain", "Icon"]
+let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillColour": 0, "pillName": false, "forgeNotify": true, "forgeHours": 2, "safetyActions": false]   // safety actions stay off until the user switches them on
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
     var chip = "?", thermal = "unknown"
-    var iconIndex: Int { max(0, min(iconStyles.count - 1, prefs.integer(forKey: "icon"))) }
     var barLook: NSKeyValueObservation?
     var darkBar: Bool { item.button?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
     var drawnDark = false
@@ -443,22 +430,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let size: CGFloat = 11.5, font = NSFont.systemFont(ofSize: size, weight: .bold)
         let rounded = font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) } ?? font
         drawnDark = darkBar
-        let pill = PillColours(s.level, stops: themeStops(), dark: drawnDark), colours = style == 0 ? pill.fill : tile(themeStops(), s.level)
-        // Mono and Icon are template images, so macOS colours them like its own icons.
-        let fg = style == 0 ? pill.fg : style == 1 && drawnDark ? .white : .black
+        let pill = Pill(pillColour(), s.level), outline = drawnDark ? pill.text : pill.text.blended(withFraction: 0.45, of: .black) ?? .black
+        // Plain and Icon are template images, so macOS colours them like its own icons.
+        let fg = style == 0 ? pill.text : style == 1 && drawnDark ? hex(0xe6dff0) : .black
         let title = NSAttributedString(string: text, attributes: [.font: rounded, .foregroundColor: fg])
-        let mark = icon(style != 0 && iconIndex == 4 ? flatMoon : iconIndex, s.level, fg, size: style == 3 ? 16 : 14, moon: pill.moon)
-        let ts = title.size(), h: CGFloat = 22, w = style == 3 ? 24 : ceil(ts.width) + 32
+        let mark = icon(pillIcon(), s.level, style == 0 ? pill.lit : fg, unlit: style == 0 ? pill.unlit : nil, size: style == 3 ? 16 : 14)
+        let ts = title.size(), h: CGFloat = 22, w = ceil(mark.size.width) + (style == 3 ? 8 : ceil(ts.width) + 18)
         let image = NSImage(size: NSSize(width: w, height: h), flipped: false) { r in
-            if style == 3 { mark.draw(in: NSRect(x: 4, y: 3, width: 16, height: 16)); return true }
-            if style == 0 { NSGradient(colors: colours)?.draw(in: NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9), angle: -35) }
-            if style == 1, let cg = NSGraphicsContext.current?.cgContext {
-                cg.saveGState(); cg.setLineWidth(1.8)
-                cg.addPath(CGPath(roundedRect: r.insetBy(dx: 0.9, dy: 0.9), cornerWidth: 8, cornerHeight: 8, transform: nil))
-                cg.replacePathWithStrokedPath(); cg.clip(); NSGradient(colors: colours)?.draw(in: r, angle: -35); cg.restoreGState()
-            }
-            mark.draw(in: NSRect(x: 7, y: 4, width: 14, height: 14))
-            title.draw(at: NSPoint(x: 25, y: (h - ts.height) / 2)); return true
+            if style == 3 { mark.draw(in: NSRect(origin: NSPoint(x: 4, y: 3), size: mark.size)); return true }
+            if style == 0 { pill.draw(r) }
+            if style == 1 { let p = NSBezierPath(roundedRect: r.insetBy(dx: 0.9, dy: 0.9), xRadius: 8, yRadius: 8); p.lineWidth = 1.8; outline.setStroke(); p.stroke() }
+            mark.draw(in: NSRect(origin: NSPoint(x: 7, y: 4), size: mark.size))
+            title.draw(at: NSPoint(x: 11 + mark.size.width, y: (h - ts.height) / 2)); return true
         }
         image.isTemplate = style >= 2
         b.title = ""; b.image = image; b.imagePosition = .imageOnly; item.length = w
@@ -521,10 +504,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let icons = NSMenu()
         for (i, name) in iconStyles.enumerated() {
             let ii = NSMenuItem(title: name, action: #selector(setIcon(_:)), keyEquivalent: ""); ii.target = self
-            let img = icon(i == 4 ? flatMoon : i, 55, .black); img.isTemplate = true
-            ii.image = img; ii.representedObject = i; ii.state = iconIndex == i ? .on : .off; icons.addItem(ii)
+            let img = icon(i, 55, .black); img.isTemplate = true
+            ii.image = img; ii.representedObject = i; ii.state = pillIcon() == i ? .on : .off; icons.addItem(ii)
         }
-        add("Menu bar icon: \(iconStyles[iconIndex])", nil).submenu = icons
+        add("Menu bar icon: \(iconStyles[pillIcon()])", nil).submenu = icons
         _ = add("Resume all", #selector(resumeBuilds))
         _ = add("Settings…", #selector(openSettings), ",")
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -533,7 +516,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // ---- Actions ----
     @objc func toggle() { _ = run("warmth", [readState().on ? "off" : "on"]); rebuild() }
     @objc func resumeBuilds() { engine.resumeAll("Resume all in the menu") }
-    @objc func setIcon(_ m: NSMenuItem) { prefs.set(m.representedObject as? Int ?? 4, forKey: "icon") }
+    @objc func setIcon(_ m: NSMenuItem) { prefs.set(m.representedObject as? Int ?? 1, forKey: "pillIcon") }
     @objc func pick(_ m: NSMenuItem) { choose(m.representedObject as? Int ?? 50) }
     func choose(_ v: Int) {
         _ = run("warmth", ["set", String(v)])
@@ -659,15 +642,16 @@ struct Tile: View {
     let level: Int, size: CGFloat
     var grey = false, picked = false     // grey: no theme colour, for the Spotlight and Graphite looks
     @AppStorage("theme") private var theme = 0
+    @AppStorage("pillIcon") private var style = 1
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         if grey {
             // The picked grey tile is solid, so it still stands out without colour.
             let mark: NSColor = (scheme == .dark) == picked ? .black : .white
-            Image(nsImage: icon(flatMoon, level, mark, size: size * 0.54))
+            Image(nsImage: icon(style, level, mark, size: size * 0.54))
                 .frame(width: size, height: size).background(.primary.opacity(picked ? 0.9 : 0.14), in: .rect(cornerRadius: size * 0.3))
         } else {
-            Image(nsImage: icon(flatMoon, level, ink(onAll: tile(themeStops(theme), level)), size: size * 0.54))
+            Image(nsImage: icon(style, level, ink(onAll: tile(themeStops(theme), level)), size: size * 0.54))
                 .frame(width: size, height: size).background(gradient(theme, level), in: .rect(cornerRadius: size * 0.3))
         }
     }
@@ -679,6 +663,8 @@ struct SettingsView: View {
     @AppStorage("detail") private var detail = 0
     @AppStorage("panelLook") private var panelLook = 0
     @AppStorage("pill") private var pill = 0
+    @AppStorage("pillIcon") private var pillIcon = 1
+    @AppStorage("pillColour") private var pillColour = 0
     @AppStorage("theme") private var theme = 0
     @AppStorage("pillName") private var pillName = false
     @AppStorage("forgeNotify") private var forgeNotify = true
@@ -697,11 +683,13 @@ struct SettingsView: View {
                 }))
                 choice("Appearance", ["Default", "Dark", "Light"], $appearance)
             }
-            Section("Pop-up and menu bar") {
+            Section("Look") {
                 choice("Panel look", lookNames, $panelLook)
                 choice("Panel detail", detailNames, $detail)
+                choice("Panel colours", themes.map(\.name), $theme)
                 choice("Menu bar pill", pillNames, $pill)
-                choice("Colours", themes.map(\.name), $theme)
+                choice("Icon", iconStyles, $pillIcon)
+                Picker("Pill colour", selection: $pillColour) { ForEach(pillColours.indices, id: \.self) { Text(pillColours[$0]).tag($0) } }.disabled(pill > 1)
                 Toggle("Show mode name in the menu bar", isOn: $pillName).disabled(pill == 3)
             }
             Section {
@@ -978,24 +966,24 @@ struct PanelSample: View {
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 prefs.register(defaults: defaultPrefs)
-// Debug: `WarmthMenu --sheet out.png` draws every icon style in every mode, with `--dark-bar` as on a dark menu bar. No menu bar item, nothing changes.
-let sheetTheme = max(0, min(themes.count - 1, UserDefaults.standard.integer(forKey: "theme")))
+// Debug: `WarmthMenu --sheet out.png` draws every pill colour and every icon in every mode. No menu bar item, nothing changes.
 func drawSheet(_ path: String) {
+    let rows = pillColours.indices.map { (pillColours[$0], $0, pillIcon()) } + iconStyles.indices.map { (iconStyles[$0], pillColour(), $0) }
     let cw: CGFloat = 78, rh: CGFloat = 34, left: CGFloat = 84, top: CGFloat = 30
-    let w = left + cw * CGFloat(modes.count) + 10, h = top + rh * CGFloat(iconStyles.count) + 10, k: CGFloat = 3
+    let w = left + cw * CGFloat(modes.count) + 10, h = top + rh * CGFloat(rows.count) + 10, k: CGFloat = 3
     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(w * k), pixelsHigh: Int(h * k), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
     rep.size = NSSize(width: w, height: h)
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    hex(0x1c1c22).setFill(); NSRect(x: 0, y: 0, width: w, height: h).fill()
+    hex(0x101014).setFill(); NSRect(x: 0, y: 0, width: w, height: h).fill()
     func put(_ t: String, _ x: CGFloat, _ y: CGFloat, _ c: NSColor) { (t as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .bold), .foregroundColor: c]) }
     for (j, m) in modes.enumerated() { put(m.name, left + cw * CGFloat(j) + 6, h - 24, .lightGray) }
-    for (i, n) in iconStyles.enumerated() {
+    for (i, row) in rows.enumerated() {
         let y = h - top - rh * CGFloat(i + 1) + 6
-        put(n, 14, y + 4, .white)
+        put(row.0, 14, y + 4, .lightGray)
         for (j, m) in modes.enumerated() {
-            let pc = PillColours(m.value, stops: themes[sheetTheme].stops, dark: CommandLine.arguments.contains("--dark-bar")), cs = pc.fill, fg = pc.fg, x = left + cw * CGFloat(j)
-            NSGradient(colors: cs)?.draw(in: NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 52, height: 22), xRadius: 9, yRadius: 9), angle: -35)
-            icon(i, m.value, fg, moon: pc.moon).draw(in: NSRect(x: x + 6, y: y + 4, width: 14, height: 14)); put("56°", x + 23, y + 4, fg)
+            let p = Pill(row.1, m.value), mark = icon(row.2, m.value, p.lit, unlit: p.unlit), x = left + cw * CGFloat(j)
+            p.draw(NSRect(x: x, y: y, width: mark.size.width + 42, height: 22))
+            mark.draw(in: NSRect(origin: NSPoint(x: x + 7, y: y + 4), size: mark.size)); put("56°", x + 11 + mark.size.width, y + 4, p.text)
         }
     }
     NSGraphicsContext.restoreGraphicsState()
