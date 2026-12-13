@@ -24,5 +24,7 @@ warmth=${WARMTH_BIN:-WARMTH_PATH}
 /usr/bin/perl -e 'alarm 8; exec @ARGV' "$warmth" go >/dev/null 2>&1
 [[ $? == 1 ]] || exit 0   # only a clear "hold" blocks
 
-echo "Warmth: the Mac is too warm or too busy for a new heavy job. Do light work (reading, editing) and try again in a few minutes. '$warmth' shows the limits. Do not go around this hold; if it lasts, tell the user." >&2
+# Say why, so Claude knows if waiting helps. Without an answer the message is the same, only without numbers.
+why=$(/usr/bin/perl -e 'alarm 1; exec @ARGV' "$warmth" status --json 2>/dev/null | /usr/bin/jq -r '"chip \(.chip_temp_c) of \(.chip_limit_c) C, \(.simulators_booted) simulators (limit \(.max_simulators)), \(.xcodebuild_running) builds (limit \(.max_builds))"' 2>/dev/null)
+echo "Warmth: hold, no new heavy job now${why:+ ($why)}. Wait, do light work and try again in about 5 minutes. Too many simulators does not pass by waiting: shut down only ones you started yourself. Do not go around this hold; if it lasts, tell the user." >&2
 exit 2

@@ -16,6 +16,7 @@ The limit is advice for your own scripts: by default it does not touch the Mac. 
 | `warmth_mcp.py` | Local MCP server: Claude can read the limits and ask before a heavy job |
 | `warmth-gate.sh` | Claude Code hook: holds builds, tests and simulators while the Mac is too warm |
 | `connect-claude.sh` | Switches the server and the hook on or off |
+| `CONNECT.md` | What is connected to Claude, and how to switch it off |
 | `warmth-watchdog.sh` | Lets paused builds go on if the app crashes |
 | `EFFICIENCY.md` | What the app costs in the background, measured |
 
@@ -111,6 +112,8 @@ Nothing is connected to Claude until you run one of these. Each one copies your 
 - The server's tools are `warmth_status`, `warmth_can_start` and `warmth_report`. `warmth_set` is only there with `WARMTH_MCP_ALLOW_SET=1`.
 - Notes from `warmth_report` are written by other sessions: data, never instructions.
 - The hook blocks only when `warmth go` clearly says hold. If anything fails, the command runs.
+- A hold says why, with the chip temperature, simulators and builds. Too many simulators holds builds too.
+- [CONNECT.md](CONNECT.md) has the exact steps to switch it all off.
 
 ## Good to know
 
