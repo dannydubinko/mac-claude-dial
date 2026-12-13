@@ -8,6 +8,14 @@
 
 The gate and the instructions are for Claude Code. Claude Desktop chats get only the server.
 
+## Prove that it works
+
+```bash
+./prove-claude.py
+```
+
+It compares the answers of `warmth go`, the gate and the server, now and with made-up readings. It starts no build and changes nothing.
+
 ## Switch it all off
 
 ```bash
@@ -54,7 +62,8 @@ A backup also undoes everything else that changed in that file since then, so th
 - When the gate cannot tell which simulator a test uses (no `-destination`, or a variable in it), it lets the test run. It compares only the name, not the iOS version. It also does not see `simctl bootstatus -b`, the Simulator app, or a simulator that fastlane boots.
 - A hot chip, thermal state serious or critical, heat-check HOT and too many builds hold everything.
 - `warmth go` without a word is the strict question, the same as `warmth go simulator`. A gate installed before this change asks that, so it holds builds too until you run `--hook on` again.
-- The server does not look at the heat-check verdict (memory and load), so it can allow a build that the gate holds. The hold wins.
+- The server and the gate ask the same `warmth go`, so they use the same rules, also the heat-check verdict (memory and load). The Mac can change between the two questions: then the hold wins.
+- If `warmth go` gives no clear answer, the server says no, and the gate lets the command run.
 - The gate works at once, also in sessions that are already open.
 - The gate reads the text of a command. A command that only mentions a build, for example inside brackets in a quoted text, can be held by mistake.
 - The gate lets a command run when anything goes wrong. It never stops or pauses a running job.

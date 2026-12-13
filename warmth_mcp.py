@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 """Local MCP server for Warmth, over stdio. Standard library only, no network.
 
-It reads the app's status file. When that is over 15 s old it asks `warmth status --json`, which measures now: the app looks less often
-while the Mac is cool, and rests while the screen sleeps. No app, or a broken answer, means "unknown", and unknown never allows a heavy job.
+warmth_can_start asks `warmth go`, like the build gate does, so both give the same answer. This file has no limit rules of its own.
+warmth_status reads the app's status file. When that is over 15 s old it asks `warmth status --json`, which measures now: the app looks
+less often while the Mac is cool, and rests while the screen sleeps. A broken answer means "unknown", and unknown never allows a heavy job.
 Tools: warmth_status, warmth_can_start, warmth_report, and warmth_set (only with WARMTH_MCP_ALLOW_SET=1).
 """
 import fcntl
@@ -11,6 +12,7 @@ import os
 import subprocess
 import sys
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 HOME = os.environ.get("HOME") or os.path.expanduser("~")
@@ -22,6 +24,7 @@ PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 KINDS = ["build", "simulator", "thread"]
 MAX_NOTE, MAX_REPORTS = 200, 50
 FRESH_S = 15
+GO_TIMEOUT_S = 8   # the same as the build gate
 
 
 def is_number(v):
@@ -66,37 +69,26 @@ def check(s):
         return None, "the status file is not valid"
 
 
+def ask_go(kind):
+    """Asks `warmth go KIND`, the same question as the build gate. Returns (allowed, reason). No clear answer is never a yes."""
+    try:
+        r = subprocess.run([WARMTH, "go", kind], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=GO_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return False, "unknown: `warmth go` gave no answer"
+    line = (r.stdout.splitlines() or [""])[0]
+    if r.returncode == 0 and line.startswith("ok"):
+        return True, line
+    if r.returncode == 1 and line:
+        return False, line
+    return False, "unknown: `warmth go` failed"
+
+
 def can_start(kind):
-    """The answer of warmth_can_start. One reading for all fields, so they always fit together."""
-    s, why = read_status()
-    allowed, reason = judge(s, why, kind)
-    return {"allowed": allowed, "reason": reason, "can_build": judge(s, why, "build")[0], "can_boot_simulator": judge(s, why, "simulator")[0]}
-
-
-def judge(s, why, kind):
-    """Returns (allowed, reason), with the same rules as `warmth go`: too many simulators never holds a build."""
-    if s is None:
-        return False, "unknown: " + why
-    chip, thermal = s.get("chip_temp_c"), s.get("thermal_state")
-    if thermal not in ("nominal", "fair"):
-        return False, "macOS thermal state is %s" % (thermal if thermal in ("serious", "critical") else "unknown")
-    if not is_number(chip):
-        return False, "unknown: no chip temperature"
-    if s.get("safety") in ("danger", "paused"):
-        return False, "the Mac is in the %s stage" % s["safety"]
-    if not s["enabled"]:
-        return True, "the warmth limit is off"
-    if s.get("safety") != "ok":
-        return False, "the Mac is over its warmth limit"
-    if chip >= s["chip_limit_c"]:
-        return False, "chip %.0f C, limit %d C" % (chip, s["chip_limit_c"])
-    if kind != "thread" and s["xcodebuild_running"] >= s["max_builds"]:
-        return False, "builds %d of %d: wait until a build ends" % (s["xcodebuild_running"], s["max_builds"])
-    if kind != "thread" and s["simulators_booted"] >= s["max_simulators"]:
-        return kind == "build", "simulators %d of %d: do not boot new ones; builds are allowed" % (s["simulators_booted"], s["max_simulators"])
-    if kind == "thread":
-        return True, "chip %.0f C, limit %d C. Use at most %d threads in all" % (chip, s["chip_limit_c"], s["max_threads"])
-    return True, "chip %.0f C, limit %d C" % (chip, s["chip_limit_c"])
+    """The answer of warmth_can_start. The rules are only in `warmth go`. The questions run at the same time, so this takes as long as one."""
+    with ThreadPoolExecutor(len(KINDS)) as pool:
+        asked = {k: pool.submit(ask_go, k) for k in {"build", "simulator", kind}}
+    said = {k: f.result() for k, f in asked.items()}
+    return {"allowed": said[kind][0], "reason": said[kind][1], "can_build": said["build"][0], "can_boot_simulator": said["simulator"][0]}
 
 
 def clean(text, limit):

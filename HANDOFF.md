@@ -13,7 +13,7 @@ A menu bar dial that sets how warm the Mac may run, from Sleep (5) to Forge (100
 | Menu bar app | Pop-up with six modes (Sleep, Hush, Lap, Design, Build, Forge), settings, own limits per mode, weekly schedule |
 | Mode durations | 30 min, 1, 2, 4, 8, 12, 24 hours or Stay on. Build: 4 hours, then Lap. Forge: 2 hours, then Build |
 | Pill | Three separate settings: pill colour, text and icon colour, opacity. Icons: Gauge, Ring (default), Bars, Dots |
-| `warmth` command | Level, limits, timer, and `go build` / `go simulator`: may a heavy job start, and if not, why |
+| `warmth` command | Level, limits, timer, and `go build` / `go simulator` / `go thread`: may a heavy job start, and if not, why |
 | `heat-check` | One report: temperature, load, memory, simulators, verdict OK / WARM / HOT |
 | Status file | `~/Library/Application Support/WarmthDial/thermal.json`, at least once a minute while the screen is awake |
 | Claude server | `warmth_mcp.py`, local, over stdio, no network. `warmth_can_start` answers `can_build` and `can_boot_simulator` |
@@ -36,9 +36,10 @@ Until then the older copies hold builds too when there are too many simulators. 
 | `WarmthMenu.swift` | The whole app: modes, pill, pop-up, settings, schedule, status file, safety rules |
 | `warmth` | All limit rules. The app and the scripts ask it, so change limits only here |
 | `heat-check`, `sensors.swift` | Report, and the temperature reader for the scripts |
-| `warmth_mcp.py` | Claude server. `judge()` repeats the rules of `warmth go`: change both together |
+| `warmth_mcp.py` | Claude server. It asks `warmth go`, like the gate, and has no rules of its own |
 | `warmth-gate.sh`, `claude-rules.md` | Sources of the installed gate and instruction block |
 | `connect-claude.sh`, `CONNECT.md` | Switch the Claude parts on and off |
+| `prove-claude.py` | Proof that the script, the gate and the server in Claude Code and Claude Desktop give the same answer |
 | `install-login-item.sh`, `warmth-watchdog.sh` | Start at login; let paused builds go on after a crash |
 | `duration-icons.html`, `popup-variations.html`, `power-level-gradients.html` | Design mockups |
 
