@@ -1,0 +1,71 @@
+#!/bin/bash
+# warmth: choose how warm the Mac may run (warmth 1-100). No sudo, no passwords.
+# Usage: warmth                show level, limits and the live chip temperature
+#        warmth set N          set warmth 1-100 and turn it on
+#        warmth on | off       turn the limit on or off
+#        warmth table          show example points
+#        warmth go             exit 0 = a new heavy job may start, 1 = hold
+# The level is saved in ~/.nook-warmth-level (plain text, other tools can read it).
+export LC_ALL=C
+dir="$(cd "$(dirname "$0")" && pwd)"
+file="$HOME/.nook-warmth-level"
+
+# Warmth is 1-100. 100 = hottest safe level for productive work (chip 90 C, below throttling).
+# limit C = 40 + N/2. Allowed jobs step up every 25 points.
+calc() { # N -> "chipC threads simulators builds"
+  local n=$1 c t s b
+  c=$(( 40 + (n + 1) / 2 ))
+  if   (( n >= 100 )); then t=5; s=4; b=3
+  elif (( n >= 75 ));  then t=4; s=3; b=2
+  elif (( n >= 50 ));  then t=3; s=2; b=1
+  elif (( n >= 25 ));  then t=2; s=1; b=1
+  else t=1; s=1; b=1; fi
+  echo "$c $t $s $b"
+}
+table() { for n in 15 35 55 75 100; do echo "$n $(calc $n)"; done; }
+
+write_file() { # level enabled
+  read -r c t s b < <(calc "$1")
+  cat > "$file" <<F
+level=$1
+enabled=$2
+max_chip_c=$c
+max_threads=$t
+max_simulators=$s
+max_builds=$b
+note=Warmth 1-100. Limit is the hottest chip sensor in C. Thermal state serious or critical is always too hot.
+F
+}
+
+[[ -f $file ]] || write_file 50 0
+# eval, not source <(...): macOS bash 3.2 reads nothing from a sourced <(...). Digits only, so it is safe.
+eval "$(grep -E '^(level|enabled|max_chip_c|max_threads|max_simulators|max_builds)=[0-9]+$' "$file")"
+
+live() { # prints: chipC thermal
+  [[ -x "$dir/sensors" ]] || swiftc -O "$dir/sensors.swift" -o "$dir/sensors" >/dev/null 2>&1
+  "$dir/sensors" 2>/dev/null | awk '$1=="chip"{c=$2} $1=="thermal"{t=$2} END{print (c==""?"?":c), (t==""?"unknown":t)}'
+}
+
+case ${1:-} in
+  set) [[ ${2:-} =~ ^([1-9][0-9]?|100)$ ]] || { echo "warmth must be 1-100" >&2; exit 2; }
+       write_file "$2" 1; echo "Warmth $2 is on." ;;
+  on)  write_file "$level" 1; echo "Warmth limit on (level $level)." ;;
+  off) write_file "$level" 0; echo "Warmth limit off." ;;
+  table) printf "Warmth Max chip  Threads  Simulators  Builds\n"
+         table | awk '{printf "%-6s %-4s C    %-8s %-11s %s\n",$1,$2,$3,$4,$5}' ;;
+  go)  read -r chip thermal < <(live)
+       [[ $enabled == 1 ]] || exit 0
+       [[ $thermal == serious || $thermal == critical ]] && exit 1
+       [[ $chip != "?" ]] && awk -v a="$chip" -v b="$max_chip_c" 'BEGIN{exit !(a>=b)}' && exit 1
+       sims=$(xcrun simctl list devices booted 2>/dev/null | grep -c '(Booted)')
+       builds=$(pgrep -x xcodebuild | wc -l | tr -d ' ')
+       (( sims >= ${max_simulators:-99} )) && exit 1
+       (( builds >= ${max_builds:-99} )) && exit 1
+       [[ $("$dir/heat-check" --short) == HOT ]] && exit 1
+       exit 0 ;;
+  ""|status) read -r chip thermal < <(live)
+       state=off; [[ $enabled == 1 ]] && state=on
+       echo "Warmth $level ($state): chip may reach ${max_chip_c}°C, $max_threads threads, $max_simulators simulators, $max_builds builds."
+       echo "Now: chip ${chip}°C, thermal $thermal." ;;
+  *) echo "usage: warmth [status|set N|on|off|table|go]" >&2; exit 2 ;;
+esac

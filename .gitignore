@@ -1,0 +1,8 @@
+# compiled binaries
+/sensors
+/WarmthMenu
+
+# local backups and screenshots
+backup-*/
+*.png
+.DS_Store
