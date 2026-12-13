@@ -594,6 +594,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // ---- Bar item: icon that grows with warmth, temperature, and the mode name if you want it ----
     var drawn: [AnyHashable] = []   // what the pill shows now
+    let copy = BarCopy()
     func rebuildBar() {
         let v = readValues(), s = readState(v), timed = (readTimer(v)?.until ?? 0) > 0
         guard let b = item.button else { return }
@@ -601,7 +602,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let want: [AnyHashable] = [s.on, s.level, timed, chip, darkBar, prefs.integer(forKey: "pill"), prefs.bool(forKey: "pillName"), pillIcon(), pillFill(), pillText(), pillOpacity()]
         if want == drawn { return }
         drawn = want
-        if !s.on { b.image = nil; item.length = NSStatusItem.variableLength; b.title = "Warmth off"; return }
         let style = prefs.integer(forKey: "pill"), name = modeName(s.level)
         let text = (prefs.bool(forKey: "pillName") ? name + " · " : "") + "\(chip)°"
         let size: CGFloat = 11.5, font = NSFont.systemFont(ofSize: size, weight: .bold)
@@ -623,6 +623,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             title.draw(at: NSPoint(x: 11 + mark.size.width, y: (h - ts.height) / 2)); return true
         }
         image.isTemplate = style >= 2
+        copy.image = image; copy.dark = drawnDark   // the example in Settings is this same picture
+        if !s.on { b.image = nil; item.length = NSStatusItem.variableLength; b.title = "Warmth off"; return }
         b.title = ""; b.image = image; b.imagePosition = .imageOnly; item.length = w
         b.setAccessibilityLabel("Warmth \(name), chip \(chip) degrees\(timed ? ", timer on" : "")")
     }
@@ -877,6 +879,30 @@ struct Tile: View {
     }
 }
 
+// The example at the top of Settings: a small menu bar with your own pill at real size. It shows the pill also while the limit is off.
+final class BarCopy: ObservableObject {
+    @Published var image: NSImage?
+    @Published var dark = true
+}
+struct BarStrip: View {
+    @ObservedObject var copy: BarCopy
+    var body: some View {
+        HStack(spacing: 13) {
+            Spacer()
+            if let i = copy.image { Image(nsImage: i).renderingMode(i.isTemplate ? .template : .original) }
+            Image(systemName: "wifi")
+            Image(systemName: "battery.75percent")
+            TimelineView(.everyMinute) { t in
+                Text(t.date.formatted(.dateTime.weekday().day().month()) + "  " + t.date.formatted(date: .omitted, time: .shortened)).monospacedDigit()
+            }
+        }
+        .font(.system(size: 13, weight: .medium)).foregroundStyle(copy.dark ? .white : .black)
+        .padding(.horizontal, 13).frame(height: 34)
+        .background(LinearGradient(colors: (copy.dark ? [0x1c2440, 0x39244f] : [0xdfe8f5, 0xf1e3ea]).map { Color(nsColor: hex($0)) }, startPoint: .leading, endPoint: .trailing))
+        .accessibilityElement(children: .ignore).accessibilityLabel("Example of the menu bar pill")
+    }
+}
+
 struct SettingsView: View {
     let app: App
     @AppStorage("appearance") private var appearance = 0
@@ -897,6 +923,8 @@ struct SettingsView: View {
         Picker(title, selection: value) { ForEach(names.indices, id: \.self) { Text(names[$0]).tag($0) } }.pickerStyle(.segmented)
     }
     var body: some View {
+        VStack(spacing: 0) {
+        BarStrip(copy: app.copy).zIndex(1)
         Form {
             Section {
                 Toggle("Start at login", isOn: Binding(get: { login }, set: {
@@ -929,7 +957,11 @@ struct SettingsView: View {
                 LabeledContent("Schedule") { Button("Edit…") { app.openSchedule() } }
             }
         }
-        .formStyle(.grouped).frame(width: 500).fixedSize(horizontal: false, vertical: true)
+        .formStyle(.grouped).padding(.top, -10)
+        // Never taller than the screen: title bar and strip are 66. The settings scroll under the strip then.
+        .frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 70)
+        }
+        .frame(width: 500).fixedSize(horizontal: false, vertical: true)
         .onAppear { login = FileManager.default.fileExists(atPath: Self.loginFile) }
     }
 }

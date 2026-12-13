@@ -34,7 +34,7 @@ swiftc -O WarmthMenu.swift -o WarmthMenu
 
 ## The pill
 
-Settings > Look changes how the menu bar pill looks. The icon fills up with the level (1-100). Pill colour, text colour and opacity are separate, so every mix works, for example Deep dusk with Grey text.
+Settings > Look changes how the menu bar pill looks. The small menu bar at the top of Settings shows your pill while you change it. The icon fills up with the level (1-100). Pill colour, text colour and opacity are separate, so every mix works, for example Deep dusk with Grey text.
 
 | Setting | Choices |
 | --- | --- |
