@@ -149,8 +149,8 @@ func readLimits() -> [Int: Limits] {
 
 // Saved choices. The views use the same keys with @AppStorage.
 let prefs = UserDefaults.standard
-let detailNames = ["Detailed", "Simple", "Compact"], pillNames = ["Full", "Outline", "Mono", "Icon"]
-let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "pill": 0, "theme": 0, "icon": 4, "pillName": false, "forgeNotify": true, "forgeHours": 2]
+let detailNames = ["Detailed", "Simple", "Compact"], lookNames = ["Vivid", "Spotlight", "Graphite"], pillNames = ["Full", "Outline", "Mono", "Icon"]
+let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "icon": 4, "pillName": false, "forgeNotify": true, "forgeHours": 2]
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -414,10 +414,19 @@ func gradient(_ theme: Int, _ level: Int) -> LinearGradient {
 }
 struct Tile: View {
     let level: Int, size: CGFloat
+    var grey = false, picked = false     // grey: no theme colour, for the Spotlight and Graphite looks
     @AppStorage("theme") private var theme = 0
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
-        Image(nsImage: icon(flatMoon, level, ink(onAll: tile(themeStops(theme), level)), size: size * 0.54))
-            .frame(width: size, height: size).background(gradient(theme, level), in: .rect(cornerRadius: size * 0.3))
+        if grey {
+            // The picked grey tile is solid, so it still stands out without colour.
+            let mark: NSColor = (scheme == .dark) == picked ? .black : .white
+            Image(nsImage: icon(flatMoon, level, mark, size: size * 0.54))
+                .frame(width: size, height: size).background(.primary.opacity(picked ? 0.9 : 0.14), in: .rect(cornerRadius: size * 0.3))
+        } else {
+            Image(nsImage: icon(flatMoon, level, ink(onAll: tile(themeStops(theme), level)), size: size * 0.54))
+                .frame(width: size, height: size).background(gradient(theme, level), in: .rect(cornerRadius: size * 0.3))
+        }
     }
 }
 
@@ -425,6 +434,7 @@ struct SettingsView: View {
     let app: App
     @AppStorage("appearance") private var appearance = 0
     @AppStorage("detail") private var detail = 0
+    @AppStorage("panelLook") private var panelLook = 0
     @AppStorage("pill") private var pill = 0
     @AppStorage("theme") private var theme = 0
     @AppStorage("pillName") private var pillName = false
@@ -444,6 +454,7 @@ struct SettingsView: View {
                 choice("Appearance", ["Default", "Dark", "Light"], $appearance)
             }
             Section("Pop-up and menu bar") {
+                choice("Panel look", lookNames, $panelLook)
                 choice("Panel detail", detailNames, $detail)
                 choice("Menu bar pill", pillNames, $pill)
                 choice("Colours", themes.map(\.name), $theme)
@@ -627,6 +638,7 @@ struct DialView: View {
     let app: App
     @AppStorage("theme") private var theme = 0
     @AppStorage("detail") private var detail = 0
+    @AppStorage("panelLook") private var panelLook = 0   // 0 Vivid, 1 Spotlight, 2 Graphite
     @Environment(\.colorScheme) private var scheme
     var name: String { dial.on ? modeName(dial.level) : "Off" }
     var over: Bool { dial.on && (dial.chip ?? 0) > dial.now.chip }
@@ -639,7 +651,7 @@ struct DialView: View {
                 let picked = dial.on && dial.level == m.value
                 Button { app.choose(m.value) } label: {
                     VStack(spacing: 5) {
-                        Tile(level: m.value, size: 42).overlay(RoundedRectangle(cornerRadius: 15).stroke(.primary, lineWidth: picked ? 2 : 0).padding(-2))
+                        Tile(level: m.value, size: 42, grey: panelLook == 2 || (panelLook == 1 && !picked), picked: picked).overlay(RoundedRectangle(cornerRadius: 15).stroke(.primary, lineWidth: picked ? 2 : 0).padding(-2))
                         Text(m.name).font(.system(size: 11, weight: picked ? .bold : .medium, design: .rounded))
                     }.contentShape(.rect)
                 }.buttonStyle(.plain).help(tip(m, dial.limits[m.value])).accessibilityLabel(m.name).accessibilityAddTraits(picked ? .isSelected : [])
@@ -651,7 +663,7 @@ struct DialView: View {
         Capsule().fill(.primary.opacity(0.12)).frame(height: height)
             .overlay(alignment: .leading) {
                 GeometryReader { g in
-                    Capsule().fill(gradient(theme, dial.level))
+                    Capsule().fill(panelLook == 0 ? AnyShapeStyle(gradient(theme, dial.level)) : AnyShapeStyle(.primary.opacity(0.7)))
                         .frame(width: g.size.width * min(1, CGFloat(dial.chip ?? 0) / CGFloat(max(1, dial.now.chip))))
                 }
             }
@@ -699,10 +711,18 @@ struct DialView: View {
             }
         }
         .padding(16).frame(width: detail == 2 ? 320 : 340)
-        // K1 smoked: neutral glass, the only colour is on the level tiles and the bar.
+        // Smoked neutral glass. Colour is only on the tiles and the bar, and Panel look decides how much.
         .background(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.125).opacity(0.55) : Color.white.opacity(0.62), in: .rect(cornerRadius: 26))
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
         .padding(8)
+    }
+}
+
+struct PanelSample: View {
+    let dial: Dial, app: App
+    var body: some View {
+        let d = DialView(dial: dial, app: app)
+        VStack(spacing: 12) { d.strip; d.heatBar(10) }.padding(16).frame(width: 340).background(Color(white: 0.16))
     }
 }
 
@@ -763,6 +783,15 @@ let delegate = App()
 if CommandLine.arguments.contains("--tips") {
     delegate.dial.limits = readLimits(); delegate.rebuild()
     for i in delegate.menu.items where i.toolTip != nil { print("\(i.title): \(i.toolTip!)") }
+    exit(0)
+}
+// Debug: `WarmthMenu --panel out.png -panelLook 1` draws the level strip in dark mode and quits (glass cannot be drawn to a file).
+if let i = CommandLine.arguments.firstIndex(of: "--panel"), i + 1 < CommandLine.arguments.count {
+    delegate.dial.level = 55; delegate.dial.on = true; delegate.dial.chip = 61; delegate.dial.now = Limits(chip: 68, threads: 3, sims: 2, builds: 1)
+    MainActor.assumeIsolated {
+        let r = ImageRenderer(content: PanelSample(dial: delegate.dial, app: delegate).environment(\.colorScheme, .dark)); r.scale = 2
+        if let t = r.nsImage?.tiffRepresentation { try? NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1])) }
+    }
     exit(0)
 }
 app.delegate = delegate
