@@ -147,6 +147,98 @@ func readLimits() -> [Int: Limits] {
     return out
 }
 
+// ---- Status file: what other tools may read. Rewritten every 10 s, so an old file means the app is gone. ----
+let supportDir = home + "/Library/Application Support/WarmthDial"
+let statusFile = supportDir + "/thermal.json"
+// Private folder, private file, and never a half-written one: a new temp file, then a rename.
+@discardableResult func writePrivate(_ path: String, _ object: [String: Any]) -> Bool {
+    guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return false }
+    try? FileManager.default.createDirectory(atPath: supportDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    chmod(supportDir, 0o700)
+    let tmp = "\(path).\(getpid()).tmp"
+    unlink(tmp)
+    let fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { return false }
+    let wrote = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+    close(fd)
+    guard wrote == data.count, rename(tmp, path) == 0 else { unlink(tmp); return false }
+    return true
+}
+
+// Your own processes with exactly one of these names. The start time tells a reused PID apart.
+struct Proc: Equatable { let pid: pid_t, startS: UInt64, startUS: UInt64, name: String, nice: Int32 }
+func proc(_ pid: pid_t) -> Proc? {
+    var i = proc_bsdinfo(); let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard pid > 1, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &i, size) == size, i.pbi_uid == getuid() else { return nil }
+    let name = withUnsafeBytes(of: &i.pbi_name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    return Proc(pid: pid, startS: i.pbi_start_tvsec, startUS: i.pbi_start_tvusec, name: name, nice: i.pbi_nice)
+}
+func myProcesses(_ names: Set<String>) -> [Proc] {
+    var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 256)
+    let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+    return pids.prefix(max(0, Int(n))).compactMap(proc).filter { names.contains($0.name) }
+}
+
+func readSensors() -> (chip: Double?, thermal: String) {
+    var c: Double?, t = "unknown"
+    for line in run("sensors", []).split(separator: "\n") {
+        let f = line.split(separator: " ")
+        if f.count >= 2 && f[0] == "chip" { c = Double(f[1]) }
+        if f.count >= 2 && f[0] == "thermal" { t = String(f[1]) }
+    }
+    return (c, t)
+}
+
+// Samples the Mac every 10 s on its own queue, so a busy window never delays it.
+final class Engine {
+    let queue = DispatchQueue(label: "warmth.engine", qos: .userInitiated)
+    let lock = NSRecursiveLock()
+    var closing = false
+    var timer: DispatchSourceTimer?, signals: [DispatchSourceSignal] = [], awake: NSObjectProtocol?
+    var publish: (Double?, String) -> Void = { _, _ in }
+
+    func start() {
+        // Without this macOS may slow the timer of an app that has no window.
+        awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Warmth heartbeat")
+        for s in [SIGTERM, SIGINT] {
+            signal(s) { _ in }   // a handler, not SIG_IGN: child tools must not inherit an ignored signal
+            let source = DispatchSource.makeSignalSource(signal: s, queue: .global(qos: .userInteractive))
+            source.setEventHandler { [weak self] in self?.stop(); exit(0) }
+            source.resume(); signals.append(source)
+        }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now(), repeating: 10, leeway: .milliseconds(500))
+        t.setEventHandler { [weak self] in self?.step() }
+        t.resume(); timer = t
+    }
+    func step() {
+        let (chip, thermal) = readSensors()
+        writeStatus(chip, thermal)
+        DispatchQueue.main.async { self.publish(chip, thermal) }
+    }
+    func writeStatus(_ chip: Double?, _ thermal: String, last: Bool = false) {
+        let s = readState()
+        let sims = myProcesses(["launchd_sim"]).count, builds = myProcesses(["xcodebuild"]).count   // one launchd_sim per booted simulator
+        lock.lock(); defer { lock.unlock() }
+        if closing && !last { return }
+        writePrivate(statusFile, [
+            "schema": 1, "timestamp": ISO8601DateFormatter().string(from: Date()), "max_age_s": 30,
+            "enabled": s.on, "level": s.level, "mode": modes.first { $0.value == s.level }?.name ?? "custom",
+            "chip_temp_c": chip.map { $0 as Any } ?? NSNull(), "chip_limit_c": s.chipMax,
+            "thermal_state": ["nominal", "fair", "serious", "critical"].contains(thermal) ? thermal : "unknown",
+            "max_threads": s.threads, "max_simulators": s.sims, "max_builds": s.builds,
+            "simulators_booted": sims, "xcodebuild_running": builds,
+            "safety": safetyWord, "app_pid": Int(getpid())
+        ])
+    }
+    var safetyWord: String { "ok" }
+    // Quit, log out or SIGTERM.
+    func stop() {
+        lock.lock(); let first = !closing; closing = true; lock.unlock()
+        if first { writeStatus(nil, "unknown", last: true) }
+    }
+}
+
 // Saved choices. The views use the same keys with @AppStorage.
 let prefs = UserDefaults.standard
 let detailNames = ["Detailed", "Simple", "Compact"], lookNames = ["Vivid", "Spotlight", "Graphite"], pillNames = ["Full", "Outline", "Mono", "Icon"]
@@ -175,20 +267,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.rebuild() }
         dial.limits = readLimits()
         tick()
+        engine.publish = { [weak self] c, t in self?.show(c, t) }
+        engine.start()
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.tick() }
     }
+    let engine = Engine()
+    func applicationWillTerminate(_ n: Notification) { engine.stop() }
     func menuWillOpen(_ m: NSMenu) { refresh() }
 
-    func tick() { refresh(); checkMaxTimer(); checkPlan() }
+    func tick() { checkMaxTimer(); checkPlan() }   // the engine brings the temperature
+    func show(_ c: Double?, _ t: String) { chip = c.map { String(Int($0)) } ?? "?"; thermal = t; rebuild() }
     func refresh() {
         DispatchQueue.global().async {
-            var c = "?", t = "unknown"
-            for line in run("sensors", []).split(separator: "\n") {
-                let f = line.split(separator: " ")
-                if f.count >= 2 && f[0] == "chip" { c = String(f[1]) }
-                if f.count >= 2 && f[0] == "thermal" { t = String(f[1]) }
-            }
-            DispatchQueue.main.async { self.chip = c; self.thermal = t; self.rebuild() }
+            let (c, t) = readSensors()
+            DispatchQueue.main.async { self.show(c, t) }
         }
     }
 

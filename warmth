@@ -2,6 +2,7 @@
 # warmth: choose how warm the Mac may run (warmth 1-100). No sudo, no passwords.
 # Usage: warmth                show level, limits and the live chip temperature
 #        warmth set N          set warmth 1-100 and turn it on
+#        warmth status --json the same as JSON, like the app's thermal.json, but measured now
 #        warmth on | off       turn the limit on or off
 #        warmth table          show example points
 #        warmth go             exit 0 = a new heavy job may start, 1 = hold
@@ -58,6 +59,23 @@ live() { # prints: chipC thermal
   "$dir/sensors" 2>/dev/null | awk '$1=="chip"{c=$2} $1=="thermal"{t=$2} END{print (c==""?"?":c), (t==""?"unknown":t)}'
 }
 
+json() { # the fields of the app's status file, from live sensors
+  local chip thermal mode=custom safety=ok on=false pid
+  read -r chip thermal < <(live)
+  case $level in 5) mode=Sleep ;; 15) mode=Hush ;; 35) mode=Lap ;; 55) mode=Design ;; 75) mode=Build ;; 100) mode=Forge ;; esac
+  [[ $enabled == 1 ]] && on=true
+  # One reading, no waiting for three like the app does.
+  if [[ $chip == "?" ]]; then chip=null
+  elif [[ $on == true ]] && (( ${chip%.*} >= max_chip_c + 5 )); then safety=hot
+  elif [[ $on == true ]] && (( ${chip%.*} > max_chip_c )); then safety=warm; fi
+  [[ $thermal == serious || $thermal == critical ]] && safety=danger
+  [[ -s "$HOME/Library/Application Support/WarmthDial/pause.json" ]] && safety=paused
+  pid=$(pgrep -x WarmthMenu | head -1)
+  printf '{"schema":1,"timestamp":"%s","max_age_s":30,"enabled":%s,"level":%d,"mode":"%s","chip_temp_c":%s,"chip_limit_c":%d,"thermal_state":"%s","max_threads":%d,"max_simulators":%d,"max_builds":%d,"simulators_booted":%d,"xcodebuild_running":%d,"safety":"%s","app_pid":%d}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$on" "$level" "$mode" "$chip" "$max_chip_c" "$thermal" "$max_threads" "$max_simulators" "$max_builds" \
+    "$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)" "$(pgrep -U "$(id -u)" -x xcodebuild | wc -l)" "$safety" "${pid:-0}"
+}
+
 is_level() { [[ " $levels " == *" $1 "* ]]; }
 drop_custom() { # level: take its line out of the custom file
   [[ -f $custom ]] || return 0
@@ -100,9 +118,10 @@ case ${1:-} in
        (( builds >= ${max_builds:-99} )) && exit 1
        [[ $("$dir/heat-check" --short) == HOT ]] && exit 1
        exit 0 ;;
-  ""|status) read -r chip thermal < <(live)
+  ""|status) [[ ${2:-} == --json ]] && { json; exit 0; }
+       read -r chip thermal < <(live)
        state=off; [[ $enabled == 1 ]] && state=on
        echo "Warmth $level ($state): chip may reach ${max_chip_c}°C, $max_threads threads, $max_simulators simulators, $max_builds builds."
        echo "Now: chip ${chip}°C, thermal $thermal." ;;
-  *) echo "usage: warmth [status|set N|on|off|table|limits|go]" >&2; exit 2 ;;
+  *) echo "usage: warmth [status [--json]|set N|on|off|table|limits|go]" >&2; exit 2 ;;
 esac
