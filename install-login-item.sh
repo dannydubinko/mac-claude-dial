@@ -1,7 +1,8 @@
 #!/bin/bash
 # install-login-item.sh: start WarmthMenu when you log in. No sudo.
 # Usage: ./install-login-item.sh            install (starts it now too, if it is not running)
-#        ./install-login-item.sh --remove   stop starting it at login
+#        ./install-login-item.sh --remove   stop starting it at login, and quit it now
+#        ./install-login-item.sh --off      stop starting it at login, but leave it running now
 set -euo pipefail
 label="local.warmthmenu"
 dir="$(cd "$(dirname "$0")" && pwd)"
@@ -13,8 +14,12 @@ if [[ ${1:-} == --remove ]]; then
   rm -f "$plist"
   echo "Removed. WarmthMenu no longer starts at login."
   exit 0
+elif [[ ${1:-} == --off ]]; then
+  rm -f "$plist"
+  echo "Off. WarmthMenu keeps running, but does not start at the next login."
+  exit 0
 elif [[ -n ${1:-} ]]; then
-  echo "usage: install-login-item.sh [--remove]" >&2; exit 2
+  echo "usage: install-login-item.sh [--remove|--off]" >&2; exit 2
 fi
 
 [[ -x "$dir/WarmthMenu" ]] || { echo "Build it first: swiftc -O WarmthMenu.swift -o WarmthMenu" >&2; exit 1; }

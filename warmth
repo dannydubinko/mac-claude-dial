@@ -5,15 +5,27 @@
 #        warmth on | off       turn the limit on or off
 #        warmth table          show example points
 #        warmth go             exit 0 = a new heavy job may start, 1 = hold
+#        warmth limits         list the six power levels: level chipC threads simulators builds custom(0/1)
+#        warmth limits set N C T S B    your own limits for one level (chip 40-90 C)
+#        warmth limits reset [N]        back to the defaults, for one level or for all
+# Your own limits are saved in ~/.nook-warmth-limits. Without that file the defaults below count.
 # The level is saved in ~/.nook-warmth-level (plain text, other tools can read it).
 export LC_ALL=C
 dir="$(cd "$(dirname "$0")" && pwd)"
 file="$HOME/.nook-warmth-level"
+custom="$HOME/.nook-warmth-limits"
+levels="5 15 35 55 75 100"
+max_safe_c=90
 
 # Warmth is 1-100. 100 = hottest safe level for productive work (chip 90 C, below throttling).
 # limit C = 40 + N/2. Allowed jobs step up every 25 points.
-calc() { # N -> "chipC threads simulators builds"
+calc() { # N -> "chipC threads simulators builds", your own numbers first
   local n=$1 c t s b
+  if [[ -f $custom ]]; then
+    # Only well-formed lines count, and the chip limit never goes above the safe maximum.
+    read -r c t s b < <(awk -v n="$n" -v m="$max_safe_c" 'NF==5 && $1==n && $0 ~ /^[0-9 ]+$/ && $2>=40 && $3>0 && $4>0 && $5>0 {l=($2>m?m:$2)" "$3" "$4" "$5} END{print l}' "$custom")
+    [[ -n $c ]] && { echo "$c $t $s $b"; return; }
+  fi
   c=$(( 40 + (n + 1) / 2 ))
   if   (( n >= 100 )); then t=5; s=4; b=3
   elif (( n >= 75 ));  then t=4; s=3; b=2
@@ -46,7 +58,32 @@ live() { # prints: chipC thermal
   "$dir/sensors" 2>/dev/null | awk '$1=="chip"{c=$2} $1=="thermal"{t=$2} END{print (c==""?"?":c), (t==""?"unknown":t)}'
 }
 
+is_level() { [[ " $levels " == *" $1 "* ]]; }
+drop_custom() { # level: take its line out of the custom file
+  [[ -f $custom ]] || return 0
+  awk -v n="$1" '$1!=n' "$custom" > "$custom.new" && mv "$custom.new" "$custom"
+}
+limits() {
+  case ${1:-} in
+    "") for n in $levels; do
+          own=0; [[ "$(calc "$n")" == "$(custom=/dev/null/none calc "$n")" ]] || own=1
+          echo "$n $(calc "$n") $own"
+        done; return ;;
+    set) shift
+         [[ $# == 5 && "$*" =~ ^[0-9\ ]+$ ]] && is_level "$1" || { echo "usage: warmth limits set LEVEL CHIP THREADS SIMULATORS BUILDS (levels: $levels)" >&2; exit 2; }
+         (( 10#$2 >= 40 && 10#$2 <= max_safe_c )) || { echo "chip limit must be 40-$max_safe_c C" >&2; exit 2; }
+         for v in "$3" "$4" "$5"; do (( 10#$v >= 1 && 10#$v <= 16 )) || { echo "threads, simulators and builds must be 1-16" >&2; exit 2; }; done
+         drop_custom "$1"; echo "$1 $((10#$2)) $((10#$3)) $((10#$4)) $((10#$5))" >> "$custom" ;;
+    reset) if [[ -z ${2:-} ]]; then rm -f "$custom"
+           elif is_level "$2"; then drop_custom "$2"
+           else echo "levels: $levels" >&2; exit 2; fi ;;
+    *) echo "usage: warmth limits [set LEVEL CHIP THREADS SIMULATORS BUILDS | reset [LEVEL]]" >&2; exit 2 ;;
+  esac
+  write_file "$level" "$enabled"   # the level in use may have new limits
+}
+
 case ${1:-} in
+  limits) shift; limits "$@" ;;
   set) [[ ${2:-} =~ ^([1-9][0-9]?|100)$ ]] || { echo "warmth must be 1-100" >&2; exit 2; }
        write_file "$2" 1; echo "Warmth $2 is on." ;;
   on)  write_file "$level" 1; echo "Warmth limit on (level $level)." ;;
@@ -67,5 +104,5 @@ case ${1:-} in
        state=off; [[ $enabled == 1 ]] && state=on
        echo "Warmth $level ($state): chip may reach ${max_chip_c}°C, $max_threads threads, $max_simulators simulators, $max_builds builds."
        echo "Now: chip ${chip}°C, thermal $thermal." ;;
-  *) echo "usage: warmth [status|set N|on|off|table|go]" >&2; exit 2 ;;
+  *) echo "usage: warmth [status|set N|on|off|table|limits|go]" >&2; exit 2 ;;
 esac

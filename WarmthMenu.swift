@@ -1,24 +1,31 @@
 // Menu bar warmth dial (not part of Nook). Calls the `warmth` script so all rules stay in one place.
 // Build: swiftc -O WarmthMenu.swift -o WarmthMenu    Run: ./WarmthMenu &
 import Cocoa
-import CoreGraphics
 import SwiftUI
 
 let dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
-let home = NSHomeDirectory()
+let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()   // the same place the scripts use
 let levelFile = home + "/.nook-warmth-level"
 let maxSinceFile = home + "/.nook-warmth-max-since"
-let maxSeconds: TimeInterval = 2 * 3600
 
 struct Mode { let name: String; let value: Int; let tip: String }
 let modes: [Mode] = [
-    Mode(name: "Sleep", value: 5, tip: "The coolest level, good for the night. Chip up to 43°C, one light job. Your screen and Mac stay as they are."),
-    Mode(name: "Hush", value: 15, tip: "Almost silent and cool. Chip up to 48°C. One job at a time. Fine all day."),
-    Mode(name: "Lap", value: 35, tip: "Case stays comfortable on your legs. Chip up to 58°C. One simulator and one build."),
-    Mode(name: "Design", value: 55, tip: "Steady work with 2 simulators. Chip up to 68°C. Fine all day, fans mostly quiet."),
-    Mode(name: "Build", value: 75, tip: "Good speed for a full work day. Chip up to 78°C. Fine for 8 hours at a desk. Fans audible."),
-    Mode(name: "Forge", value: 100, tip: "Fastest builds and tests: several jobs at once, no waiting. Chip up to 90°C, fans loud, case hot. Use for up to 2 hours, then rest at Build for 30 minutes. Switches back to Build by itself after 2 hours. Never on your lap. Long daily use wears the battery faster.")
+    Mode(name: "Sleep", value: 5, tip: "The coolest level, good for the night. One light job. Your screen and Mac stay as they are."),
+    Mode(name: "Hush", value: 15, tip: "Almost silent and cool. One job at a time. Fine all day."),
+    Mode(name: "Lap", value: 35, tip: "Case stays comfortable on your legs."),
+    Mode(name: "Design", value: 55, tip: "Steady work. Fine all day, fans mostly quiet."),
+    Mode(name: "Build", value: 75, tip: "Good speed for a full work day. Fine for 8 hours at a desk. Fans audible."),
+    Mode(name: "Forge", value: 100, tip: "Fastest builds and tests: several jobs at once, no waiting. Fans loud, case hot. Rest at Build for 30 minutes after it. Never on your lap. Long daily use wears the battery faster.")
 ]
+func modeName(_ level: Int) -> String { modes.first { $0.value == level }?.name ?? "Level \(level)" }
+func forgeHours() -> Int { max(1, min(4, prefs.integer(forKey: "forgeHours"))) }
+// Hover text: what the level is for, then its limits as the `warmth` script gives them.
+func tip(_ m: Mode, _ l: Limits?) -> String {
+    var t = m.tip
+    if m.value == 100 { t += " Switches back to Build by itself after \(plural(forgeHours(), "hour"))." }
+    if let l { t += " Chip up to \(l.chip)°C, \(plural(l.threads, "thread")), \(plural(l.sims, "simulator")), \(plural(l.builds, "build"))." }
+    return t
+}
 
 // Colour themes: stops from cool to hot. The pill colour floats along the stops with the warmth number.
 let themes: [(name: String, stops: [NSColor])] = [
@@ -33,11 +40,9 @@ func colour(_ stops: [NSColor], _ level: Int) -> NSColor {
     return stops[i].blended(withFraction: t, of: stops[i + 1]) ?? stops[i]
 }
 
-// Three colours around the level's own place on the theme, so every level has its own gradient.
-func drift(_ stops: [NSColor], _ level: Int) -> [NSColor] {
-    let lo = Int(Double(max(0, min(100, level))) * 0.6)
-    return [colour(stops, lo), colour(stops, lo + 20), colour(stops, lo + 40)]
-}
+// Two colours from the level's own place on the theme, so every level has its own gradient.
+func tile(_ stops: [NSColor], _ level: Int) -> [NSColor] { [colour(stops, level), colour(stops, level + 25)] }
+func themeStops(_ i: Int = UserDefaults.standard.integer(forKey: "theme")) -> [NSColor] { themes[max(0, min(themes.count - 1, i))].stops }
 // White or dark text: whichever reads better on the worst part of the gradient.
 func ink(onAll cs: [NSColor]) -> NSColor { cs.contains { ink(on: $0) != .white } ? NSColor.black.withAlphaComponent(0.85) : .white }
 
@@ -50,6 +55,7 @@ func ink(on c: NSColor) -> NSColor {
 }
 
 // Icon styles, all drawn in a 14 pt box. Each one fills up as the warmth number rises.
+let flatMoon = 8   // the moon in one colour with a thin ring: level tiles, Outline, Mono and Icon only
 let iconStyles = ["Circle", "Arc", "Ripple", "Tide", "Moon", "Sun", "Orbit", "Pie"]
 func icon(_ style: Int, _ level: Int, _ ink: NSColor, size: CGFloat = 14) -> NSImage {
     NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
@@ -82,6 +88,13 @@ func icon(_ style: Int, _ level: Int, _ ink: NSColor, size: CGFloat = 14) -> NSI
             let lit = 0.06 + 0.87 * f, k = 6.2 * (1 - 2 * lit), h: CGFloat = 0.5523
             p.curve(to: NSPoint(x: 7 + k, y: 7), controlPoint1: NSPoint(x: 7 + k * h, y: 13.2), controlPoint2: NSPoint(x: 7 + k, y: 7 + 6.2 * h))
             p.curve(to: NSPoint(x: 7, y: 0.8), controlPoint1: NSPoint(x: 7 + k, y: 7 - 6.2 * h), controlPoint2: NSPoint(x: 7 + k * h, y: 0.8))
+            p.fill()
+        case flatMoon:
+            ring(5.9, 0.9, ink.withAlphaComponent(ink.alphaComponent * 0.5))
+            let p = NSBezierPath(); p.appendArc(withCenter: c, radius: 5.9, startAngle: -90, endAngle: 90)
+            let k = 5.9 * (1 - 2 * (0.06 + 0.87 * f)), h: CGFloat = 0.5523
+            p.curve(to: NSPoint(x: 7 + k, y: 7), controlPoint1: NSPoint(x: 7 + k * h, y: 12.9), controlPoint2: NSPoint(x: 7 + k, y: 7 + 5.9 * h))
+            p.curve(to: NSPoint(x: 7, y: 1.1), controlPoint1: NSPoint(x: 7 + k, y: 7 - 5.9 * h), controlPoint2: NSPoint(x: 7 + k * h, y: 1.1))
             p.fill()
         case 5: // Sun: core and rays grow
             circle(1.6 + 1.6 * f).fill()
@@ -122,20 +135,46 @@ func readState() -> (level: Int, on: Bool, chipMax: Int, sims: Int, builds: Int,
     return (v["level"] ?? 50, (v["enabled"] ?? 0) == 1, v["max_chip_c"] ?? 65, v["max_simulators"] ?? 2, v["max_builds"] ?? 1, v["max_threads"] ?? 3)
 }
 
+struct Limits: Equatable { var chip = 0, threads = 1, sims = 1, builds = 1 }
+func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+// The `warmth` script owns every limit. The app only asks it, and asks it to change one.
+func readLimits() -> [Int: Limits] {
+    var out: [Int: Limits] = [:]
+    for line in run("warmth", ["limits"]).split(separator: "\n") {
+        let n = line.split(separator: " ").compactMap { Int($0) }
+        if n.count == 6 { out[n[0]] = Limits(chip: n[1], threads: n[2], sims: n[3], builds: n[4]) }
+    }
+    return out
+}
+
+// Saved choices. The views use the same keys with @AppStorage.
+let prefs = UserDefaults.standard
+let detailNames = ["Detailed", "Simple", "Compact"], pillNames = ["Colour", "Outline", "Mono", "Icon only"]
+let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "pill": 0, "theme": 0, "icon": 4, "pillName": false, "forgeNotify": true, "forgeHours": 2]
+
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
     var chip = "?", thermal = "unknown"
-    var showName: Bool { get { UserDefaults.standard.object(forKey: "showName") as? Bool ?? true } set { UserDefaults.standard.set(newValue, forKey: "showName") } }
-    var compact: Bool { get { UserDefaults.standard.object(forKey: "compact") as? Bool ?? true } set { UserDefaults.standard.set(newValue, forKey: "compact") } }
-    var iconIndex: Int { get { max(0, min(iconStyles.count - 1, UserDefaults.standard.integer(forKey: "icon"))) } set { UserDefaults.standard.set(newValue, forKey: "icon") } }
-    var themeIndex: Int { get { UserDefaults.standard.integer(forKey: "theme") } set { UserDefaults.standard.set(newValue, forKey: "theme") } }
+    var iconIndex: Int { max(0, min(iconStyles.count - 1, prefs.integer(forKey: "icon"))) }
+    var barLook: NSKeyValueObservation?
+    var darkBar: Bool { item.button?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
+    var drawnDark = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
         menu.delegate = self
         item.button?.target = self; item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
-        refresh()
+        // Cmd-W closes the settings windows. The app has no visible main menu.
+        let main = NSMenu(), file = NSMenuItem(), sub = NSMenu()
+        sub.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")); file.submenu = sub; main.addItem(file); NSApp.mainMenu = main
+        // Only on a real dark/light change: setting the image also reports an appearance change, which would loop.
+        barLook = item.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
+            DispatchQueue.main.async { if let self, self.darkBar != self.drawnDark { self.rebuildBar() } }
+        }
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.rebuild() }
+        dial.limits = readLimits()
+        tick()
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.tick() }
     }
     func menuWillOpen(_ m: NSMenu) { refresh() }
@@ -153,42 +192,43 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // ---- Bar item: coloured pill with an icon that grows with warmth ----
+    // ---- Bar item: icon that grows with warmth, temperature, and the mode name if you want it ----
     func rebuildBar() {
         let s = readState()
         guard let b = item.button else { return }
-        let stops = themes[min(themeIndex, themes.count - 1)].stops
-        b.wantsLayer = true
-        if !s.on {
-            b.image = nil; b.layer?.backgroundColor = NSColor.clear.cgColor
-            item.length = NSStatusItem.variableLength; b.title = "Warmth off"; return
-        }
-        let mode = modes.first { $0.value == s.level }
-        var text = ""
-        if !compact, showName, let m = mode { text += m.name + " · " }
-        else if !compact, showName { text += "\(s.level) · " }
-        text += "\(chip)°"
-        let size: CGFloat = 11.5
-        let font = NSFont.systemFont(ofSize: size, weight: .bold)
+        if !s.on { b.image = nil; item.length = NSStatusItem.variableLength; b.title = "Warmth off"; return }
+        let style = prefs.integer(forKey: "pill"), name = modeName(s.level)
+        let text = (prefs.bool(forKey: "pillName") ? name + " · " : "") + "\(chip)°"
+        let size: CGFloat = 11.5, font = NSFont.systemFont(ofSize: size, weight: .bold)
         let rounded = font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) } ?? font
-        let colours = drift(stops, s.level), fg = ink(onAll: colours)
+        let colours = tile(themeStops(), s.level)
+        drawnDark = darkBar
+        // Mono and icon only are template images, so macOS colours them like its own icons.
+        let fg = style == 0 ? ink(onAll: colours) : style == 1 && drawnDark ? .white : .black
         let title = NSAttributedString(string: text, attributes: [.font: rounded, .foregroundColor: fg])
-        let ts = title.size(), w = ceil(ts.width) + 14 + 18, h: CGFloat = 22, mark = icon(iconIndex, s.level, fg)
-        let pill = NSImage(size: NSSize(width: w, height: h), flipped: false) { r in
-            NSGradient(colors: colours)?.draw(in: NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9), angle: -35)
+        let mark = icon(style != 0 && iconIndex == 4 ? flatMoon : iconIndex, s.level, fg, size: style == 3 ? 16 : 14)
+        let ts = title.size(), h: CGFloat = 22, w = style == 3 ? 24 : ceil(ts.width) + 32
+        let image = NSImage(size: NSSize(width: w, height: h), flipped: false) { r in
+            if style == 3 { mark.draw(in: NSRect(x: 4, y: 3, width: 16, height: 16)); return true }
+            if style == 0 { NSGradient(colors: colours)?.draw(in: NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9), angle: -35) }
+            if style == 1, let cg = NSGraphicsContext.current?.cgContext {
+                cg.saveGState(); cg.setLineWidth(1.8)
+                cg.addPath(CGPath(roundedRect: r.insetBy(dx: 0.9, dy: 0.9), cornerWidth: 8, cornerHeight: 8, transform: nil))
+                cg.replacePathWithStrokedPath(); cg.clip(); NSGradient(colors: colours)?.draw(in: r, angle: -35); cg.restoreGState()
+            }
             mark.draw(in: NSRect(x: 7, y: 4, width: 14, height: 14))
             title.draw(at: NSPoint(x: 25, y: (h - ts.height) / 2)); return true
         }
-        b.layer?.backgroundColor = NSColor.clear.cgColor
-        b.title = ""; b.image = pill; b.imagePosition = .imageOnly; item.length = w
-        b.setAccessibilityLabel("Warmth \(mode?.name ?? String(s.level)), chip \(chip) degrees")
+        image.isTemplate = style >= 2
+        b.title = ""; b.image = image; b.imagePosition = .imageOnly; item.length = w
+        b.setAccessibilityLabel("Warmth \(name), chip \(chip) degrees")
     }
 
-    // ---- Glass pop-up: left click. The full menu stays on right click, settings are behind the gear. ----
+    // ---- Glass pop-up: left click. Right click has the menu, with Settings at the bottom. ----
     let dial = Dial()
     lazy var panel: GlassPanel = {
         let p = GlassPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        p.level = .popUpMenu; p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
+        p.level = .popUpMenu; p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         p.contentView = NSHostingView(rootView: DialView(dial: dial, app: self))
         return p
@@ -200,8 +240,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func showMenu() { item.menu = menu; item.button?.performClick(nil); item.menu = nil }
     func openPanel() {
-        refresh(); rebuild()
+        closePanel(); refresh(); rebuild()
         guard let b = item.button, let bw = b.window, let v = panel.contentView else { return }
+        panel.appearance = look; v.layoutSubtreeIfNeeded()
         let size = v.fittingSize, bar = bw.convertToScreen(b.convert(b.bounds, to: nil))
         let area = (bw.screen ?? NSScreen.main)?.visibleFrame ?? bar
         let x = max(area.minX, min(area.maxX - size.width, bar.midX - size.width / 2))
@@ -217,165 +258,352 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func rebuild() {
         rebuildBar()
-        let s = readState(), pl = plan
-        dial.level = s.level; dial.on = s.on; dial.chip = chip; dial.limit = s.chipMax; dial.theme = min(themeIndex, themes.count - 1)
-        dial.icon = iconIndex; dial.compact = compact; dial.planOn = pl.on; dial.planCount = pl.items.filter(\.on).count
-        dial.allowed = "\(s.sims) simulator\(s.sims == 1 ? "" : "s"), \(s.builds) build\(s.builds == 1 ? "" : "s")"
+        let s = readState()
+        dial.level = s.level; dial.on = s.on; dial.chip = Int(chip)
+        dial.now = Limits(chip: s.chipMax, threads: s.threads, sims: s.sims, builds: s.builds)
+        dial.schedule = week.summary(at: Date())
+        for w in windows.values { w.appearance = look }
         menu.removeAllItems()
-        let t = NSMenuItem(title: "Warmth limit", action: #selector(toggle), keyEquivalent: ""); t.target = self
-        t.state = s.on ? .on : .off; menu.addItem(t)
+        func add(_ title: String, _ action: Selector?, _ key: String = "") -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key); i.target = self; menu.addItem(i); return i
+        }
+        add("Warmth limit", #selector(toggle)).state = s.on ? .on : .off
         menu.addItem(.separator())
         for m in modes.reversed() {
-            let mi = NSMenuItem(title: "\(m.name)  (\(m.value))", action: #selector(pick(_:)), keyEquivalent: "")
-            mi.target = self; mi.representedObject = m.value; mi.toolTip = m.tip
-            mi.state = (s.on && s.level == m.value) ? .on : .off
-            menu.addItem(mi)
+            let mi = add("\(m.name)  (\(m.value))", #selector(pick(_:)))
+            mi.representedObject = m.value; mi.toolTip = tip(m, dial.limits[m.value]); mi.state = (s.on && s.level == m.value) ? .on : .off
         }
         menu.addItem(.separator())
-        let st = NSMenuItem(title: "Settings and schedule…", action: #selector(openSettings), keyEquivalent: ","); st.target = self; menu.addItem(st)
-        // Look
-        let look = NSMenu()
-        let cp = NSMenuItem(title: "Compact pill", action: #selector(toggleCompact), keyEquivalent: ""); cp.target = self; cp.state = compact ? .on : .off
-        cp.toolTip = "Only the icon and the temperature."; look.addItem(cp)
-        // Greyed out while Compact is on, because the name is hidden then.
-        let nm = NSMenuItem(title: "Show mode name", action: compact ? nil : #selector(toggleName), keyEquivalent: ""); nm.target = self; nm.state = showName ? .on : .off; look.addItem(nm)
-        look.addItem(.separator())
-        for (i, th) in themes.enumerated() {
-            let ti = NSMenuItem(title: th.name, action: #selector(setTheme(_:)), keyEquivalent: ""); ti.target = self
-            ti.representedObject = i; ti.state = themeIndex == i ? .on : .off; look.addItem(ti)
-        }
-        look.addItem(.separator())
+        _ = add("Now: chip \(chip)°C, thermal \(thermal)", nil)
+        _ = add("Allowed: \(plural(s.threads, "thread")), \(plural(s.sims, "simulator")), \(plural(s.builds, "build"))", nil)
+        menu.addItem(.separator())
         let icons = NSMenu()
         for (i, name) in iconStyles.enumerated() {
             let ii = NSMenuItem(title: name, action: #selector(setIcon(_:)), keyEquivalent: ""); ii.target = self
-            let img = icon(i, 55, .black); img.isTemplate = true
+            let img = icon(i == 4 ? flatMoon : i, 55, .black); img.isTemplate = true
             ii.image = img; ii.representedObject = i; ii.state = iconIndex == i ? .on : .off; icons.addItem(ii)
         }
-        let ic = NSMenuItem(title: "Icon: \(iconStyles[iconIndex])", action: nil, keyEquivalent: ""); ic.submenu = icons; look.addItem(ic)
-        let lk = NSMenuItem(title: "Look", action: nil, keyEquivalent: ""); lk.submenu = look; menu.addItem(lk)
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Now: chip \(chip)°C, thermal \(thermal)", action: nil, keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Allowed: \(s.threads) threads, \(s.sims) simulators, \(s.builds) builds", action: nil, keyEquivalent: ""))
-        menu.addItem(.separator())
+        add("Menu bar icon: \(iconStyles[iconIndex])", nil).submenu = icons
+        _ = add("Settings…", #selector(openSettings), ",")
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
     // ---- Actions ----
     @objc func toggle() { _ = run("warmth", [readState().on ? "off" : "on"]); rebuild() }
-    @objc func toggleName() { showName.toggle(); rebuild() }
-    @objc func toggleCompact() { compact.toggle(); rebuild() }
-    @objc func setIcon(_ m: NSMenuItem) { iconIndex = m.representedObject as? Int ?? 0; rebuild() }
-    @objc func setTheme(_ m: NSMenuItem) { themeIndex = m.representedObject as? Int ?? 0; rebuild() }
+    @objc func setIcon(_ m: NSMenuItem) { prefs.set(m.representedObject as? Int ?? 4, forKey: "icon") }
     @objc func pick(_ m: NSMenuItem) { choose(m.representedObject as? Int ?? 50) }
     func choose(_ v: Int) {
         _ = run("warmth", ["set", String(v)])
-        if v == 100 { try? String(Date().timeIntervalSince1970).write(toFile: maxSinceFile, atomically: true, encoding: .utf8) }
+        if v == 100 { startForgeClock() }
         rebuild()
     }
+    func startForgeClock() { try? String(Date().timeIntervalSince1970).write(toFile: maxSinceFile, atomically: true, encoding: .utf8) }
     func checkMaxTimer() {
         let s = readState()
-        guard s.on, s.level == 100, let t = try? String(contentsOfFile: maxSinceFile, encoding: .utf8), let since = Double(t) else { return }
-        if Date().timeIntervalSince1970 - since > maxSeconds {
-            _ = run("warmth", ["set", "75"]); notify("Forge ran for 2 hours. Back to Build.")
-        }
+        guard s.on, s.level == 100 else { try? FileManager.default.removeItem(atPath: maxSinceFile); return }
+        // No start time yet: Forge was set from the command line, so the clock starts now.
+        guard let t = try? String(contentsOfFile: maxSinceFile, encoding: .utf8), let since = Double(t) else { startForgeClock(); return }
+        let hours = forgeHours()
+        guard Date().timeIntervalSince1970 - since > Double(hours) * 3600 else { return }
+        choose(75)
+        if !(prefs.string(forKey: "planKey") ?? "").isEmpty { prefs.set(75, forKey: "planLevel") }
+        if prefs.bool(forKey: "forgeNotify") { notify("Forge ran for \(plural(hours, "hour")). Back to Build.") }
     }
     func notify(_ text: String) {
         let n = Process(); n.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         n.arguments = ["-e", "display notification \"\(text)\" with title \"Warmth\""]; try? n.run()
     }
-
-    // ---- Schedule: your own list of "at this time, switch to this level" ----
-    var plan: Plan {
-        get { UserDefaults.standard.data(forKey: "plan").flatMap { try? JSONDecoder().decode(Plan.self, from: $0) } ?? Plan() }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "plan"); rebuild() }
+    // Saves changed limits through the script, then reads back what it accepted.
+    func saveLimits(_ new: [Int: Limits]) {
+        for (n, l) in new where l != dial.limits[n] { _ = run("warmth", ["limits", "set"] + [n, l.chip, l.threads, l.sims, l.builds].map(String.init)) }
+        dial.limits = readLimits(); rebuild()
     }
-    var lastPlanCheck = Date()
-    // Runs every 10 seconds. If the Mac was asleep at the set time, the newest missed step is used on wake.
+    func resetLimits() { _ = run("warmth", ["limits", "reset"]); dial.limits = readLimits(); rebuild() }
+
+    // ---- Schedule ----
+    var week: Week {
+        get { prefs.data(forKey: "week").flatMap { try? JSONDecoder().decode(Week.self, from: $0) } ?? Week() }
+        set { prefs.set(try? JSONEncoder().encode(newValue), forKey: "week"); checkPlan() }
+    }
+    // Acts only when a block starts or ends, so a level you pick by hand stays until the next change.
     func checkPlan() {
-        let now = Date(), from = lastPlanCheck, p = plan; lastPlanCheck = now
-        guard p.on, readState().on, let v = p.due(after: from, upTo: now), v != readState().level else { return }
-        choose(v)
-        notify("Schedule: switched to \(modes.first { $0.value == v }?.name ?? String(v)).")
+        let s = readState(), w = week, old = prefs.string(forKey: "planKey") ?? ""
+        guard !w.paused, s.on else { if !old.isEmpty { prefs.set("", forKey: "planKey") }; return }
+        let block = w.block(at: Date()), key = block.map { $0.key(Date()) } ?? ""
+        guard key != old else { return }
+        var next = s.level
+        if let b = block {
+            if old.isEmpty { prefs.set(s.level, forKey: "planBefore") }
+            prefs.set(b.level, forKey: "planLevel"); next = b.level
+        } else if s.level == prefs.integer(forKey: "planLevel") {
+            // The block is over: back to the level from before it. Never back into Forge unattended.
+            let before = prefs.integer(forKey: "planBefore"); if before > 0 { next = before == 100 ? 75 : before }
+        }
+        prefs.set(key, forKey: "planKey")
+        if next != s.level { choose(next); notify("Schedule: switched to \(modeName(next)).") }
     }
-    lazy var settings: NSWindow = {
-        let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(dial: dial, app: self)))
-        w.title = "Warmth settings"; w.styleMask = [.titled, .closable]; w.isReleasedWhenClosed = false; w.center(); return w
-    }()
-    @objc func openSettings() { closePanel(); NSApp.activate(); settings.makeKeyAndOrderFront(nil) }
+
+    // ---- Windows ----
+    var windows: [String: NSWindow] = [:]
+    var look: NSAppearance? { [nil, NSAppearance(named: .darkAqua), NSAppearance(named: .aqua)][max(0, min(2, prefs.integer(forKey: "appearance")))] }
+    func show<V: View>(_ title: String, _ view: V) {
+        closePanel()
+        let w = windows[title] ?? {
+            let w = NSWindow(contentViewController: NSHostingController(rootView: view))
+            w.title = title; w.styleMask = [.titled, .closable, .miniaturizable]; w.isReleasedWhenClosed = false; w.center(); windows[title] = w; return w
+        }()
+        w.appearance = look; NSApp.activate(); w.makeKeyAndOrderFront(nil)
+    }
+    @objc func openSettings() { show("Warmth Settings", SettingsView(app: self)) }
+    func openLimits() { dial.limits = readLimits(); show("Level Limits", LimitsView(dial: dial, app: self)) }
+    func openSchedule() { show("Schedule", ScheduleView(app: self)) }
 }
 
-struct PlanItem: Codable, Identifiable, Equatable {
-    var id = UUID()
-    var on = true
-    var minute = 23 * 60            // minutes after midnight
-    var level = 5
-    var days: Set<Int> = Set(1...7)   // Calendar weekdays, 1 = Sunday
+// ---- Schedule rules: blocks on a week, each with a level, a start and an end ----
+func clock(_ minute: Int) -> String {
+    let d = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 1, hour: minute / 60 % 24, minute: minute % 60)) ?? Date()
+    return d.formatted(date: .omitted, time: .shortened)
 }
-struct Plan: Codable, Equatable {
-    var on = false
-    var items: [PlanItem] = []
-    // Level of the newest step with a time in (after, upTo], looking back one day at most.
-    func due(after: Date, upTo now: Date, _ cal: Calendar = .current) -> Int? {
-        var best: (Date, Int)?
-        for i in items where i.on {
-            for back in 0...1 {
-                guard let day = cal.date(byAdding: .day, value: -back, to: now), i.days.contains(cal.component(.weekday, from: day)),
-                      let t = cal.date(bySettingHour: i.minute / 60, minute: i.minute % 60, second: 0, of: day),
-                      t > after, t <= now, best.map({ t > $0.0 }) ?? true else { continue }
-                best = (t, i.level)
+struct Block: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var day: Int                 // Calendar weekday, 1 = Sunday
+    var start: Int, end: Int     // minutes after midnight, end up to 1440
+    var level: Int
+    func key(_ d: Date, _ cal: Calendar = .current) -> String { "\(cal.startOfDay(for: d).timeIntervalSince1970) \(id) \(level)" }
+}
+struct Week: Codable, Equatable {
+    var paused = false
+    var blocks: [Block] = []
+    // Adds a block on each day. An end before the start runs into the next day. Anything underneath is cut away.
+    mutating func add(days: Set<Int>, start: Int, end: Int, level: Int) {
+        for d in days.sorted() {
+            if end > start { put(d, start, end, level) }
+            else { put(d, start, 1440, level); if end > 0 { put(d % 7 + 1, 0, end, level) } }
+        }
+    }
+    private mutating func put(_ day: Int, _ a: Int, _ b: Int, _ level: Int) {
+        blocks = blocks.flatMap { o -> [Block] in
+            guard o.day == day, o.start < b, o.end > a else { return [o] }
+            var left = o, right = o; left.end = a; right.start = b; right.id = UUID()
+            return [left, right].filter { $0.end > $0.start }
+        }
+        blocks.append(Block(day: day, start: a, end: b, level: level))
+    }
+    func block(at d: Date, _ cal: Calendar = .current) -> Block? {
+        let c = cal.dateComponents([.weekday, .hour, .minute], from: d), m = c.hour! * 60 + c.minute!
+        return blocks.first { $0.day == c.weekday! && $0.start <= m && m < $0.end }
+    }
+    func summary(at d: Date, _ cal: Calendar = .current) -> String {
+        if blocks.isEmpty { return "Not set" }
+        if paused { return "Paused" }
+        if let b = block(at: d, cal) { return "\(modeName(b.level)) until \(clock(b.end))" }
+        let c = cal.dateComponents([.weekday, .hour, .minute], from: d), m = c.hour! * 60 + c.minute!
+        for ahead in 0...7 {
+            let day = (c.weekday! - 1 + ahead) % 7 + 1
+            if let b = blocks.filter({ $0.day == day && (ahead > 0 || $0.start > m) }).min(by: { $0.start < $1.start }) {
+                return "\(modeName(b.level)) \(ahead == 0 ? "at" : cal.shortWeekdaySymbols[day - 1]) \(clock(b.start))"
             }
         }
-        return best?.1
+        return "On"
+    }
+}
+
+// ---- Shared view parts ----
+func gradient(_ theme: Int, _ level: Int) -> LinearGradient {
+    LinearGradient(colors: tile(themeStops(theme), level).map { Color(nsColor: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
+}
+struct Tile: View {
+    let level: Int, size: CGFloat
+    @AppStorage("theme") private var theme = 0
+    var body: some View {
+        Image(nsImage: icon(flatMoon, level, ink(onAll: tile(themeStops(theme), level)), size: size * 0.54))
+            .frame(width: size, height: size).background(gradient(theme, level), in: .rect(cornerRadius: size * 0.3))
     }
 }
 
 struct SettingsView: View {
-    @ObservedObject var dial: Dial
     let app: App
-    @State private var plan = Plan()
-    func time(_ m: Binding<Int>) -> Binding<Date> {
-        Binding(get: { Calendar.current.date(bySettingHour: m.wrappedValue / 60, minute: m.wrappedValue % 60, second: 0, of: Date()) ?? Date() },
-                set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); m.wrappedValue = (c.hour ?? 0) * 60 + (c.minute ?? 0) })
+    @AppStorage("appearance") private var appearance = 0
+    @AppStorage("detail") private var detail = 0
+    @AppStorage("pill") private var pill = 0
+    @AppStorage("theme") private var theme = 0
+    @AppStorage("pillName") private var pillName = false
+    @AppStorage("forgeNotify") private var forgeNotify = true
+    @AppStorage("forgeHours") private var forgeHours = 2
+    @State private var login = false
+    static let loginFile = home + "/Library/LaunchAgents/local.warmthmenu.plist"
+    func choice(_ title: String, _ names: [String], _ value: Binding<Int>) -> some View {
+        Picker(title, selection: value) { ForEach(names.indices, id: \.self) { Text(names[$0]).tag($0) } }.pickerStyle(.segmented)
     }
-    var week: [Int] { (0..<7).map { (Calendar.current.firstWeekday - 1 + $0) % 7 + 1 } }
     var body: some View {
         Form {
             Section {
-                Toggle("Use my schedule", isOn: $plan.on)
-                ForEach($plan.items) { $i in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            DatePicker("Time", selection: time($i.minute), displayedComponents: .hourAndMinute).labelsHidden()
-                            Picker("Level", selection: $i.level) { ForEach(modes, id: \.value) { Text($0.name).tag($0.value) } }.labelsHidden().frame(width: 110)
-                            Spacer()
-                            Toggle("On", isOn: $i.on).labelsHidden().toggleStyle(.switch).controlSize(.small)
-                            Button { plan.items.removeAll { $0.id == i.id } } label: { Image(systemName: "trash") }.buttonStyle(.borderless).accessibilityLabel("Delete step")
-                        }
-                        HStack(spacing: 6) {
-                            ForEach(week, id: \.self) { d in
-                                let on = i.days.contains(d)
-                                Button { if on { i.days.remove(d) } else { i.days.insert(d) } } label: {
-                                    Text(Calendar.current.veryShortWeekdaySymbols[d - 1]).font(.system(size: 11, weight: .bold)).frame(width: 26, height: 26)
-                                        .foregroundStyle(on ? Color.white : Color.primary).background(on ? Color.accentColor : Color.primary.opacity(0.1), in: .circle)
-                                }.buttonStyle(.plain).accessibilityLabel(Calendar.current.weekdaySymbols[d - 1]).accessibilityAddTraits(on ? .isSelected : [])
-                            }
-                        }
-                    }.opacity(plan.on && i.on ? 1 : 0.55).padding(.vertical, 2)
-                }
-                Button("Add a step", systemImage: "plus") {
-                    let first = plan.items.isEmpty
-                    plan.items.append(PlanItem(minute: first ? 23 * 60 : 8 * 60, level: first ? 5 : 55)); if first { plan.on = true }
-                }
-            } header: { Text("Schedule") } footer: { Text("At each time the Mac switches to that power level and stays there until the next step, or until you pick another one. It only runs while the warmth limit is on.") }
-            Section("Look") {
-                Picker("Colours", selection: Binding(get: { dial.theme }, set: { app.themeIndex = $0; app.rebuild() })) { ForEach(themes.indices, id: \.self) { Text(themes[$0].name).tag($0) } }
-                Picker("Icon", selection: Binding(get: { dial.icon }, set: { app.iconIndex = $0; app.rebuild() })) { ForEach(iconStyles.indices, id: \.self) { Text(iconStyles[$0]).tag($0) } }
-                Toggle("Compact: only icon and temperature", isOn: Binding(get: { dial.compact }, set: { _ in app.toggleCompact() }))
+                Toggle("Start at login", isOn: Binding(get: { login }, set: {
+                    _ = run("install-login-item.sh", $0 ? [] : ["--off"]); login = FileManager.default.fileExists(atPath: Self.loginFile)
+                }))
+                choice("Appearance", ["Follow Mac", "Dark", "Light"], $appearance)
+            }
+            Section("Pop-up and menu bar") {
+                choice("Panel detail", detailNames, $detail)
+                choice("Menu bar pill", pillNames, $pill)
+                choice("Colours", themes.map(\.name), $theme)
+                Toggle("Show mode name in the menu bar", isOn: $pillName).disabled(pill == 3)
+            }
+            Section("Forge") {
+                Toggle("Notify when Forge ends", isOn: $forgeNotify)
+                Picker("Forge never longer than", selection: $forgeHours) { ForEach([1, 2, 4], id: \.self) { Text(plural($0, "hour")).tag($0) } }.pickerStyle(.segmented)
+            }
+            Section {
+                LabeledContent("Level limits") { Button("Edit…") { app.openLimits() } }
+                LabeledContent("Schedule") { Button("Edit…") { app.openSchedule() } }
             }
         }
-        .formStyle(.grouped).frame(width: 440, height: 520)
-        .onAppear { plan = app.plan }
-        .onChange(of: plan) { _, new in if new != app.plan { app.plan = new } }
+        .formStyle(.grouped).frame(width: 500).fixedSize(horizontal: false, vertical: true)
+        .onAppear { login = FileManager.default.fileExists(atPath: Self.loginFile) }
+    }
+}
+
+struct LimitsView: View {
+    @ObservedObject var dial: Dial
+    let app: App
+    @AppStorage("theme") private var theme = 0
+    @State private var draft: [Int: Limits] = [:]
+    @State private var asking = false
+    func bind(_ n: Int) -> Binding<Limits> { Binding(get: { draft[n] ?? Limits(chip: 40) }, set: { draft[n] = $0 }) }
+    func count(_ what: String, _ mode: String, _ v: Binding<Int>) -> some View {
+        Stepper(value: v, in: 1...16) { Text("\(v.wrappedValue)").monospacedDigit().frame(width: 20, alignment: .trailing) }
+            .accessibilityLabel("\(mode), \(what)").accessibilityValue("\(v.wrappedValue)")
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Drag to change the chip limit of each level. The safe maximum is 90°C.").foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
+                GridRow {
+                    Text("Level"); Text("Chip limit"); Text(""); Text("Threads"); Text("Simulators"); Text("Builds")
+                }.font(.caption).foregroundStyle(.secondary)
+                ForEach(modes, id: \.value) { m in
+                    let l = bind(m.value)
+                    GridRow {
+                        HStack(spacing: 9) { Tile(level: m.value, size: 30); Text(m.name).fontWeight(.semibold) }
+                        Slider(value: Binding(get: { Double(l.wrappedValue.chip) }, set: { l.wrappedValue.chip = Int($0.rounded()) }), in: 40...90)
+                            .tint(Color(nsColor: tile(themeStops(theme), m.value)[0])).frame(width: 210)
+                            .accessibilityLabel("\(m.name) chip limit").accessibilityValue("\(l.wrappedValue.chip) degrees")
+                        Text("\(l.wrappedValue.chip)°C").monospacedDigit().frame(width: 44, alignment: .trailing)
+                        count("threads", m.name, l.threads); count("simulators", m.name, l.sims); count("builds", m.name, l.builds)
+                    }
+                }
+            }
+            HStack {
+                Text("Saved as you change them.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Reset to Defaults…") { asking = true }
+            }
+        }
+        .padding(20).fixedSize()
+        .onAppear { draft = dial.limits }
+        .onChange(of: dial.limits) { _, new in draft = new }
+        // Waits until the slider rests, so one drag is one save.
+        .task(id: draft) {
+            guard !draft.isEmpty, draft != dial.limits, (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+            app.saveLimits(draft)
+        }
+        .alert("Reset all level limits?", isPresented: $asking) {
+            Button("Reset", role: .destructive) { app.resetLimits(); draft = dial.limits }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Your own numbers for all six levels are removed.") }
+    }
+}
+
+struct ScheduleView: View {
+    let app: App
+    @AppStorage("theme") private var theme = 0
+    @State private var week = Week()
+    @State private var selected: UUID?
+    @State private var days: Set<Int> = [2, 3, 4, 5, 6]
+    @State private var start = 9 * 60
+    @State private var end = 17 * 60
+    @State private var level = 55
+    let order = [2, 3, 4, 5, 6, 7, 1]   // Monday to Sunday
+    func time(_ m: Binding<Int>) -> Binding<Date> {
+        Binding(get: { Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 1, hour: m.wrappedValue / 60 % 24, minute: m.wrappedValue % 60)) ?? Date() },
+                set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); m.wrappedValue = (c.hour ?? 0) * 60 + (c.minute ?? 0) })
+    }
+    func select(_ b: Block) { selected = b.id; days = [b.day]; start = b.start; end = b.end % 1440; level = b.level }
+    func save() {
+        if let s = selected { week.blocks.removeAll { $0.id == s } }
+        week.add(days: days, start: start, end: end, level: level); selected = nil
+    }
+    func row(_ day: Int) -> some View {
+        HStack(spacing: 10) {
+            Text(Calendar.current.shortWeekdaySymbols[day - 1]).font(.system(size: 12, weight: .semibold)).frame(width: 34, alignment: .leading)
+            GeometryReader { g in
+                let w = g.size.width
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.08))
+                    ForEach([6, 12, 18], id: \.self) { Rectangle().fill(.primary.opacity(0.1)).frame(width: 1).offset(x: w * CGFloat($0) / 24) }
+                    // Empty space: start a new one-hour block there.
+                    Color.clear.contentShape(.rect).onTapGesture { p in
+                        let hour = max(0, min(23, Int(p.x / w * 24))); selected = nil; days = [day]; start = hour * 60; end = (hour + 1) % 24 * 60
+                    }.accessibilityHidden(true)
+                    ForEach(week.blocks.filter { $0.day == day }) { b in
+                        let bw = max(4, w * CGFloat(b.end - b.start) / 1440 - 1)
+                        Button { select(b) } label: {
+                            Text(bw > 44 ? modeName(b.level) : "").font(.system(size: 11, weight: .bold, design: .rounded)).lineLimit(1)
+                                .foregroundStyle(Color(nsColor: ink(onAll: tile(themeStops(theme), b.level))))
+                                .padding(.leading, bw > 44 ? 7 : 0).frame(width: bw, height: 26, alignment: .leading)
+                                .background(gradient(theme, b.level), in: .rect(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.primary, lineWidth: selected == b.id ? 2 : 0))
+                        }.buttonStyle(.plain).offset(x: w * CGFloat(b.start) / 1440)
+                            .help("\(modeName(b.level)), \(clock(b.start)) to \(clock(b.end))")
+                            .accessibilityLabel("\(Calendar.current.weekdaySymbols[day - 1]), \(modeName(b.level)), \(clock(b.start)) to \(clock(b.end))")
+                    }
+                }
+            }.frame(height: 26)
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("The level changes when a block starts. After a block it goes back to the level from before.").foregroundStyle(.secondary)
+                Spacer()
+                Toggle("Pause schedule", isOn: $week.paused).toggleStyle(.switch)
+            }
+            VStack(spacing: 6) {
+                ForEach(order, id: \.self) { row($0) }
+                HStack(spacing: 0) {
+                    ForEach([0, 6, 12, 18], id: \.self) { Text(clock($0 * 60)).frame(maxWidth: .infinity, alignment: .leading) }
+                }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.leading, 44)
+            }.opacity(week.paused ? 0.45 : 1)
+            GroupBox(selected == nil ? "New block" : "Edit block") {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 14) {
+                        Picker("Level", selection: $level) { ForEach(modes, id: \.value) { Text($0.name).tag($0.value) } }.fixedSize()
+                        DatePicker("Start", selection: time($start), displayedComponents: .hourAndMinute).fixedSize()
+                        DatePicker("End", selection: time($end), displayedComponents: .hourAndMinute).fixedSize()
+                        if end < start && end > 0 { Text("ends the next day").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    HStack(spacing: 6) {
+                        ForEach(order, id: \.self) { d in
+                            let on = days.contains(d)
+                            Button { if on { days.remove(d) } else { days.insert(d) } } label: {
+                                Text(Calendar.current.shortWeekdaySymbols[d - 1]).font(.system(size: 11, weight: .bold)).frame(width: 40, height: 26)
+                                    .foregroundStyle(on ? Color.white : Color.primary).background(on ? Color.accentColor : Color.primary.opacity(0.1), in: .capsule)
+                            }.buttonStyle(.plain).accessibilityLabel(Calendar.current.weekdaySymbols[d - 1]).accessibilityAddTraits(on ? .isSelected : [])
+                        }
+                        Spacer()
+                        if let s = selected {
+                            Button("Delete", role: .destructive) { week.blocks.removeAll { $0.id == s }; selected = nil }
+                            Button("Cancel") { selected = nil }
+                        }
+                        Button(selected == nil ? "Add Block" : "Save") { save() }.buttonStyle(.borderedProminent).disabled(days.isEmpty || start == end)
+                    }
+                }.padding(8)
+            }
+            Text("Click a block to change or delete it. A new block replaces what is under it. The schedule runs only while the warmth limit is on.").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(20).frame(width: 680).fixedSize(horizontal: false, vertical: true)
+        .onAppear { week = app.week }
+        .onChange(of: week) { _, new in if new != app.week { app.week = new } }
     }
 }
 
@@ -387,78 +615,100 @@ final class GlassPanel: NSPanel {
 final class Dial: ObservableObject {
     @Published var level = 50
     @Published var on = false
-    @Published var chip = "?"
-    @Published var limit = 65
-    @Published var theme = 0
-    @Published var icon = 0
-    @Published var planOn = false
-    @Published var planCount = 0
-    @Published var compact = true
-    @Published var allowed = ""
+    @Published var chip: Int?
+    @Published var now = Limits()                // limits of the level in use
+    @Published var limits: [Int: Limits] = [:]   // limits of all six levels
+    @Published var schedule = ""
 }
 
+// The pop-up: one strip of levels on smoked glass. Detailed, Simple or Compact (Settings, Panel detail).
 struct DialView: View {
     @ObservedObject var dial: Dial
     let app: App
-    static let effort = ["Sleep": "Coolest, one light job", "Hush": "Almost silent, one job at a time", "Lap": "Comfortable on your legs",
-                         "Design": "Steady work, fans mostly quiet", "Build": "Fast, fans audible", "Forge": "Fastest, fans loud, 2 hours at most"]
-    func gradient(_ theme: Int, _ level: Int) -> LinearGradient {
-        LinearGradient(colors: drift(themes[theme].stops, level).map { Color(nsColor: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
+    @AppStorage("theme") private var theme = 0
+    @AppStorage("detail") private var detail = 0
+    @Environment(\.colorScheme) private var scheme
+    var name: String { dial.on ? modeName(dial.level) : "Off" }
+    var over: Bool { dial.on && (dial.chip ?? 0) > dial.now.chip }
+    var power: some View {
+        Toggle("Warmth limit", isOn: Binding(get: { dial.on }, set: { _ in app.toggle() })).toggleStyle(.switch).tint(.green).labelsHidden()
     }
-    func mark(_ level: Int, _ size: CGFloat) -> Image {
-        Image(nsImage: icon(dial.icon, level, ink(onAll: drift(themes[dial.theme].stops, level)), size: size))
+    var strip: some View {
+        HStack(spacing: 0) {
+            ForEach(modes, id: \.value) { m in
+                let picked = dial.on && dial.level == m.value
+                Button { app.choose(m.value) } label: {
+                    VStack(spacing: 5) {
+                        Tile(level: m.value, size: 42).overlay(RoundedRectangle(cornerRadius: 15).stroke(.primary, lineWidth: picked ? 2 : 0).padding(-2))
+                        Text(m.name).font(.system(size: 11, weight: picked ? .bold : .medium, design: .rounded))
+                    }.contentShape(.rect)
+                }.buttonStyle(.plain).help(tip(m, dial.limits[m.value])).accessibilityLabel(m.name).accessibilityAddTraits(picked ? .isSelected : [])
+                if m.value != modes.last?.value { Spacer(minLength: 0) }
+            }
+        }
     }
-    var mode: Mode? { modes.first { $0.value == dial.level } }
+    func heatBar(_ height: CGFloat) -> some View {
+        Capsule().fill(.primary.opacity(0.12)).frame(height: height)
+            .overlay(alignment: .leading) {
+                GeometryReader { g in
+                    Capsule().fill(gradient(theme, dial.level))
+                        .frame(width: g.size.width * min(1, CGFloat(dial.chip ?? 0) / CGFloat(max(1, dial.now.chip))))
+                }
+            }
+            .opacity(dial.on ? 1 : 0.4)
+            .accessibilityElement().accessibilityLabel("Chip \(dial.chip.map(String.init) ?? "unknown") degrees, limit \(dial.now.chip)")
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                mark(dial.level, 30).frame(width: 52, height: 52).background(gradient(dial.theme, dial.level), in: .rect(cornerRadius: 15))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(dial.on ? (mode?.name ?? "Level \(dial.level)") : "Off").font(.system(size: 19, weight: .bold, design: .rounded))
-                    Text("Chip \(dial.chip)° · limit \(dial.limit)°").font(.system(size: 12, weight: .medium)).foregroundStyle(.primary.opacity(0.8))
+        VStack(spacing: 12) {
+            if detail == 2 {
+                HStack(spacing: 10) {
+                    Text(name).font(.system(size: 15, weight: .bold, design: .rounded))
+                    Spacer()
+                    Text("\(dial.chip.map(String.init) ?? "?")° / \(dial.now.chip)°").font(.system(size: 13, weight: over ? .bold : .medium)).monospacedDigit()
+                    power
                 }
-                Spacer()
-                Toggle("Warmth limit", isOn: Binding(get: { dial.on }, set: { _ in app.toggle() })).toggleStyle(.switch).labelsHidden()
-            }
-            HStack(spacing: 8) {
-                ForEach(modes, id: \.value) { m in
-                    let picked = dial.on && dial.level == m.value
-                    Button { app.choose(m.value) } label: {
-                        VStack(spacing: 5) {
-                            mark(m.value, 24).frame(width: 46, height: 46).background(gradient(dial.theme, m.value), in: .circle)
-                                .overlay(Circle().strokeBorder(.white, lineWidth: picked ? 2.5 : 0))
-                            Text(m.name).font(.system(size: 11, weight: picked ? .bold : .medium, design: .rounded))
-                        }.contentShape(.rect)
-                    }.buttonStyle(.plain).help(m.tip).accessibilityAddTraits(picked ? .isSelected : [])
+                strip
+                heatBar(6)
+            } else {
+                HStack { Text("Warmth").font(.system(size: 16, weight: .bold, design: .rounded)); Spacer(); power }
+                strip
+                HStack(spacing: 5) {
+                    Text(name).fontWeight(.bold)
+                    if dial.on { Text("up to \(dial.now.chip)°C").foregroundStyle(.primary.opacity(0.75)) }
+                }.font(.system(size: 14, design: .rounded))
+                if detail == 0 {
+                    HStack(spacing: 6) {
+                        ForEach([plural(dial.now.threads, "thread"), plural(dial.now.sims, "simulator"), plural(dial.now.builds, "build")], id: \.self) {
+                            Text($0).font(.system(size: 12, weight: .semibold)).frame(maxWidth: .infinity, minHeight: 30).background(.primary.opacity(0.1), in: .rect(cornerRadius: 11))
+                        }
+                    }.opacity(dial.on ? 1 : 0.4)
                 }
-            }
-            Text("\(mode.flatMap { Self.effort[$0.name] } ?? "Custom level"). \(dial.allowed).").font(.system(size: 12)).foregroundStyle(.primary.opacity(0.8))
-            Divider()
-            HStack(spacing: 8) {
-                ForEach(themes.indices, id: \.self) { i in
-                    Button { app.themeIndex = i; app.rebuild() } label: {
-                        Text(themes[i].name).font(.system(size: 12, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color(nsColor: ink(onAll: drift(themes[i].stops, 55)))).frame(maxWidth: .infinity, minHeight: 28)
-                            .background(gradient(i, 55), in: .capsule).overlay(Capsule().strokeBorder(.white, lineWidth: dial.theme == i ? 2 : 0))
+                VStack(spacing: 6) {
+                    HStack {
+                        Text("Chip now \(dial.chip.map(String.init) ?? "?")°C"); Spacer()
+                        Text(over ? "over the limit, \(dial.now.chip)°C" : "limit \(dial.now.chip)°C").fontWeight(over ? .bold : .medium)
+                    }.font(.system(size: 12, weight: .medium)).monospacedDigit()
+                    heatBar(10)
+                }
+                if detail == 1 {
+                    Button { app.openSchedule() } label: {
+                        HStack { Text("Schedule"); Spacer(); Text(dial.schedule).foregroundStyle(.primary.opacity(0.75)); Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)) }
+                            .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 12).frame(minHeight: 36).background(.primary.opacity(0.1), in: .rect(cornerRadius: 13)).contentShape(.rect)
                     }.buttonStyle(.plain)
                 }
             }
-            HStack {
-                Image(systemName: "calendar.badge.clock").font(.system(size: 13))
-                Text(dial.planOn && dial.planCount > 0 ? "Schedule on, \(dial.planCount) step\(dial.planCount == 1 ? "" : "s")" : "Schedule off").font(.system(size: 12, weight: .medium))
-                Spacer()
-                Button { app.openSettings() } label: { Image(systemName: "gearshape.fill").font(.system(size: 16)) }
-                    .buttonStyle(.plain).help("Settings and schedule").accessibilityLabel("Settings and schedule")
-            }
         }
-        .padding(18).frame(width: 356)
-        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .padding(16).frame(width: detail == 2 ? 320 : 340)
+        // K1 smoked: neutral glass, the only colour is on the level tiles and the bar.
+        .background(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.125).opacity(0.55) : Color.white.opacity(0.62), in: .rect(cornerRadius: 26))
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
         .padding(8)
     }
 }
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+prefs.register(defaults: defaultPrefs)
 // Debug: `WarmthMenu --sheet out.png` draws every icon style in every mode. No menu bar item, nothing changes.
 let sheetTheme = max(0, min(themes.count - 1, UserDefaults.standard.integer(forKey: "theme")))
 func drawSheet(_ path: String) {
@@ -474,7 +724,7 @@ func drawSheet(_ path: String) {
         let y = h - top - rh * CGFloat(i + 1) + 6
         put(n, 14, y + 4, .white)
         for (j, m) in modes.enumerated() {
-            let cs = drift(themes[sheetTheme].stops, m.value), fg = ink(onAll: cs), x = left + cw * CGFloat(j)
+            let cs = tile(themes[sheetTheme].stops, m.value), fg = ink(onAll: cs), x = left + cw * CGFloat(j)
             NSGradient(colors: cs)?.draw(in: NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 52, height: 22), xRadius: 9, yRadius: 9), angle: -35)
             icon(i, m.value, fg).draw(in: NSRect(x: x + 6, y: y + 4, width: 14, height: 14)); put("56°", x + 23, y + 4, fg)
         }
@@ -487,27 +737,38 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--sheet" { dra
 if CommandLine.arguments.contains("--test-plan") {
     var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
     func d(_ day: Int, _ h: Int, _ m: Int, _ s: Int = 0) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: day, hour: h, minute: m, second: s))! }
-    let p = Plan(on: true, items: [PlanItem(minute: 23 * 60, level: 5), PlanItem(minute: 8 * 60, level: 55, days: [2, 3, 4, 5, 6]), PlanItem(on: false, minute: 600, level: 100)])
-    let checks: [(String, Int?, Int?)] = [   // 13 Dec 2026 is a Sunday
-        ("fires at its time", p.due(after: d(13, 22, 59, 55), upTo: d(13, 23, 0, 5), cal), 5),
-        ("fires once", p.due(after: d(13, 23, 0, 5), upTo: d(13, 23, 0, 15), cal), nil),
-        ("skips a day that is off", p.due(after: d(13, 7, 59, 55), upTo: d(13, 8, 0, 5), cal), nil),
-        ("weekday fires", p.due(after: d(14, 7, 59, 55), upTo: d(14, 8, 0, 5), cal), 55),
-        ("after sleep the newest step wins", p.due(after: d(13, 22, 0), upTo: d(14, 9, 0), cal), 55),
-        ("missed before midnight", p.due(after: d(13, 22, 0), upTo: d(14, 1, 0), cal), 5),
-        ("switched off step", p.due(after: d(14, 9, 59), upTo: d(14, 10, 1), cal), nil)]
-    for c in checks { print(c.1 == c.2 ? "ok  " : "FAIL", c.0) }
-    exit(checks.allSatisfy { $0.1 == $0.2 } ? 0 : 1)
+    var w = Week()
+    w.add(days: [2, 3, 4, 5, 6], start: 540, end: 1020, level: 55)   // weekdays 9-17 Design
+    w.add(days: [1], start: 1380, end: 420, level: 5)                // Sunday 23:00 to Monday 7:00 Sleep
+    w.add(days: [2], start: 720, end: 780, level: 100)               // Monday 12-13 Forge, on top of Design
+    func at(_ t: Date) -> Int? { w.block(at: t, cal)?.level }
+    let monday = w.blocks.filter { $0.day == 2 }.sorted { $0.start < $1.start }.map { "\($0.start)-\($0.end):\($0.level)" }.joined(separator: " ")
+    let checks: [(String, Bool)] = [   // 13 Dec 2026 is a Sunday
+        ("nothing before the first block", at(d(13, 22, 59, 59)) == nil),
+        ("starts on time", at(d(13, 23, 0)) == 5),
+        ("runs past midnight", at(d(14, 6, 59, 59)) == 5),
+        ("ends on time", at(d(14, 7, 0)) == nil),
+        ("a new block cuts the one under it", monday == "0-420:5 540-720:55 720-780:100 780-1020:55"),
+        ("weekday only", at(d(19, 12, 0)) == nil),
+        ("same key all through one block", w.block(at: d(14, 9, 0), cal)?.key(d(14, 9, 0), cal) == w.block(at: d(14, 11, 59), cal)?.key(d(14, 11, 59), cal)),
+        ("new key next week", w.block(at: d(15, 9, 0), cal)?.key(d(15, 9, 0), cal) != w.block(at: d(22, 9, 0), cal)?.key(d(22, 9, 0), cal)),
+        ("summary: next block", w.summary(at: d(13, 12, 0), cal).hasPrefix("Sleep at")),
+        ("summary: next week", w.summary(at: d(18, 18, 0), cal).hasPrefix("Sleep Sun")),
+        ("end at midnight", { var m = Week(); m.add(days: [7], start: 1320, end: 0, level: 15); return m.blocks.count == 1 && m.blocks[0].end == 1440 }())]
+    for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
+    exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
 let delegate = App()
 // Debug: `WarmthMenu --tips` prints the hover tips on the real menu items and quits.
 if CommandLine.arguments.contains("--tips") {
-    delegate.rebuild()
+    delegate.dial.limits = readLimits(); delegate.rebuild()
     for i in delegate.menu.items where i.toolTip != nil { print("\(i.title): \(i.toolTip!)") }
     exit(0)
 }
 app.delegate = delegate
 // Debug: `WarmthMenu --open` shows the pop-up right away.
 if CommandLine.arguments.contains("--open") { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { delegate.openPanel() } }
-if CommandLine.arguments.contains("--settings") { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { delegate.openSettings() } }
+for (flag, open) in ["--settings": delegate.openSettings, "--limits": delegate.openLimits, "--schedule": delegate.openSchedule] where CommandLine.arguments.contains(flag) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { open() }
+}
 app.run()

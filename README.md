@@ -8,7 +8,7 @@ The limit is advice for your own scripts: it does not throttle the Mac by itself
 
 | File | What it does |
 | --- | --- |
-| `WarmthMenu.swift` | Menu bar app. Left click: glass pop-up with the power levels. Gear: settings and your own schedule. Right click: full menu |
+| `WarmthMenu.swift` | Menu bar app. Left click: glass pop-up with the six power levels. Right click: menu with Settings (looks, level limits, weekly schedule) |
 | `warmth` | Sets the warmth level (1-100) and answers "may a heavy job start?" |
 | `heat-check` | One short report: temperature, load, memory, simulators, verdict |
 | `sensors.swift` | Reads the temperature sensors |
@@ -30,12 +30,18 @@ swiftc -O WarmthMenu.swift -o WarmthMenu
 ./heat-check
 ./warmth set 55
 ./warmth go && echo "ok to start a heavy job"
+./warmth limits                  # level, chip limit, threads, simulators, builds, own numbers (0/1)
+./warmth limits set 55 70 4 2 1  # your own limits for Design, never above 90 C
+./warmth limits reset
 ```
 
 ## Good to know
 
 - Temperatures use private Apple calls, so a macOS update may break them.
-- Settings are plain text files in your home folder, named `.nook-warmth-*`.
+- Settings are plain text files in your home folder, named `.nook-warmth-*`. Your own limits are in `.nook-warmth-limits`.
+- Forge goes back to Build by itself after 2 hours (1 or 4 in Settings).
+- The schedule changes the level when a block starts. After the block the level from before comes back.
+- `./WarmthMenu --test-plan` checks the schedule rules.
 
 ## Contributing
 
