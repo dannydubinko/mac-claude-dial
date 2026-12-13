@@ -6,7 +6,7 @@ import SwiftUI
 let dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
 let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()   // the same place the scripts use
 let levelFile = home + "/.nook-warmth-level"
-let maxSinceFile = home + "/.nook-warmth-max-since"
+let maxSinceFile = home + "/.nook-warmth-max-since"   // only older builds wrote it, see migrateTimer
 
 struct Mode { let name: String; let value: Int; let tip: String }
 let modes: [Mode] = [
@@ -18,11 +18,31 @@ let modes: [Mode] = [
     Mode(name: "Forge", value: 100, tip: "Fastest builds and tests: several jobs at once, no waiting. Fans loud, case hot. Rest at Build for 30 minutes after it. Never on your lap. Long daily use wears the battery faster.")
 ]
 func modeName(_ level: Int) -> String { modes.first { $0.value == level }?.name ?? "Level \(level)" }
-func forgeHours() -> Int { max(1, min(4, prefs.integer(forKey: "forgeHours"))) }
+
+// ---- Mode duration: how long a mode stays on, and the mode after it. 0 seconds means it stays on. ----
+let durations = [1800, 3600, 7200, 14400, 28800, 43200, 86400, 0]
+func durationName(_ s: Int) -> String { s == 0 ? "Stay on" : s < 3600 ? (s < 120 ? "1 min" : "\(s / 60) min") : plural(s / 3600, "hour") }
+let defaultDuration = [75: 14400, 100: 7200], defaultGoBack = [5: 15, 15: 5, 35: 15, 55: 35, 75: 35, 100: 75]
+// Your own choices are saved as "duration75" and "goBack75". Forge is never a mode to go back to: it must not start unattended.
+func duration(_ level: Int) -> Int { (prefs.object(forKey: "duration\(level)") as? Int).flatMap { durations.contains($0) ? $0 : nil } ?? defaultDuration[level] ?? 0 }
+func goBack(_ level: Int, _ saved: Int? = nil) -> Int {
+    let ok = { (n: Int) in n != level && n != 100 && modes.contains { $0.value == n } }
+    return [saved ?? 0, prefs.integer(forKey: "goBack\(level)")].first(where: ok) ?? defaultGoBack[level] ?? 35
+}
+// Lives in the level file, so it survives a restart. until 0: the mode stays on.
+struct ModeTimer: Equatable {
+    var from = 0, until = 0, then = 0
+    func over(_ now: Date) -> Bool { until > 0 && Int(now.timeIntervalSince1970) >= until }
+    func done(_ now: Date) -> Double { until > from ? max(0, min(1, (now.timeIntervalSince1970 - Double(from)) / Double(until - from))) : 0 }
+    func left(_ now: Date) -> String {
+        let m = (until - Int(now.timeIntervalSince1970) + 59) / 60   // rounded up, so it never says 0
+        return m <= 1 ? "1 min left" : m < 60 ? "\(m) min left" : m % 60 == 0 ? "\(m / 60) h left" : "\(m / 60) h \(m % 60) min left"
+    }
+}
 // Hover text: what the level is for, then its limits as the `warmth` script gives them.
 func tip(_ m: Mode, _ l: Limits?) -> String {
     var t = m.tip
-    if m.value == 100 { t += " Switches back to Build by itself after \(plural(forgeHours(), "hour"))." }
+    if duration(m.value) > 0 { t += " Goes back to \(modeName(goBack(m.value))) by itself after \(durationName(duration(m.value)))." }
     if let l { t += " Chip up to \(l.chip)°C, \(plural(l.threads, "thread")), \(plural(l.sims, "simulator")), \(plural(l.builds, "build"))." }
     return t
 }
@@ -145,6 +165,14 @@ func icon(_ style: Int, _ level: Int, _ lit: NSColor, unlit: NSColor? = nil, siz
     }
 }
 
+// The small clock on the pill while a mode's timer runs.
+func clockMark(_ c: NSPoint, _ col: NSColor) {
+    col.setStroke()
+    let ring = NSBezierPath(ovalIn: NSRect(x: c.x - 3.6, y: c.y - 3.6, width: 7.2, height: 7.2)); ring.lineWidth = 1.2; ring.stroke()
+    let hands = NSBezierPath(); hands.move(to: NSPoint(x: c.x, y: c.y + 2.1)); hands.line(to: c); hands.line(to: NSPoint(x: c.x + 1.6, y: c.y))
+    hands.lineWidth = 1.1; hands.lineCapStyle = .round; hands.lineJoinStyle = .round; hands.stroke()
+}
+
 func run(_ tool: String, _ args: [String]) -> String {
     let p = Process(); p.executableURL = URL(fileURLWithPath: dir + "/" + tool); p.arguments = args
     let pipe = Pipe(); p.standardOutput = pipe; p.standardError = Pipe()
@@ -154,12 +182,18 @@ func run(_ tool: String, _ args: [String]) -> String {
 }
 func lines(_ path: String) -> [String] { ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
 
-func readState() -> (level: Int, on: Bool, chipMax: Int, sims: Int, builds: Int, threads: Int) {
+func readValues() -> [String: Int] {
     var v: [String: Int] = [:]
     for line in lines(levelFile) {
         let kv = line.split(separator: "=", maxSplits: 1)
         if kv.count == 2, let n = Int(kv[1]) { v[String(kv[0])] = n }
     }
+    return v
+}
+// nil: nobody chose a time yet, for example after `warmth set` on the command line.
+func readTimer() -> ModeTimer? { let v = readValues(); return v["timer_until"].map { ModeTimer(from: v["timer_from"] ?? 0, until: $0, then: v["timer_then"] ?? 0) } }
+func readState() -> (level: Int, on: Bool, chipMax: Int, sims: Int, builds: Int, threads: Int) {
+    let v = readValues()
     return (v["level"] ?? 50, (v["enabled"] ?? 0) == 1, v["max_chip_c"] ?? 65, v["max_simulators"] ?? 2, v["max_builds"] ?? 1, v["max_threads"] ?? 3)
 }
 
@@ -298,8 +332,13 @@ final class Engine {
         writeStatus(chip, thermal)
         DispatchQueue.main.async { self.publish(chip, thermal) }
     }
+    var lastSwitch: [String: Any]?   // the last time a mode's time ended
+    func switched(_ from: Int, _ to: Int) {
+        lock.lock(); defer { lock.unlock() }
+        lastSwitch = ["time": ISO8601DateFormatter().string(from: Date()), "from": modeName(from), "to": modeName(to), "why": "time is over"]
+    }
     func writeStatus(_ chip: Double?, _ thermal: String, last: Bool = false) {
-        let s = readState()
+        let s = readState(), t = readTimer(), runs = s.on && (t?.until ?? 0) > 0
         let sims = myProcesses(["launchd_sim"]).count, builds = myProcesses(["xcodebuild"]).count   // one launchd_sim per booted simulator
         lock.lock(); defer { lock.unlock() }
         if closing && !last { return }
@@ -310,7 +349,9 @@ final class Engine {
             "thermal_state": ["nominal", "fair", "serious", "critical"].contains(thermal) ? thermal : "unknown",
             "max_threads": s.threads, "max_simulators": s.sims, "max_builds": s.builds,
             "simulators_booted": sims, "xcodebuild_running": builds,
-            "safety": safetyWord, "app_pid": Int(getpid())
+            "safety": safetyWord,
+            "mode_until": runs ? ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(t!.until))) as Any : NSNull(),
+            "mode_after": runs ? goBack(s.level, t!.then) as Any : NSNull(), "last_switch": lastSwitch.map { $0 as Any } ?? NSNull(), "app_pid": Int(getpid())
         ])
     }
     var safetyWord: String { pausedUntil != nil ? "paused" : stage.word }   // call with the lock held
@@ -404,7 +445,7 @@ final class Engine {
 // Saved choices. The views use the same keys with @AppStorage.
 let prefs = UserDefaults.standard
 let detailNames = ["Detailed", "Simple", "Compact"], lookNames = ["Vivid", "Spotlight", "Graphite"], pillNames = ["Full", "Outline", "Plain", "Icon"]
-let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillFill": 0, "pillText": 0, "pillOpacity": 100, "pillName": false, "forgeNotify": true, "forgeHours": 2, "safetyActions": false]   // safety actions stay off until the user switches them on
+let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillFill": 0, "pillText": 0, "pillOpacity": 100, "pillName": false, "forgeNotify": true, "safetyActions": false]   // safety actions stay off until the user switches them on
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -425,8 +466,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         barLook = item.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async { if let self, self.darkBar != self.drawnDark { self.rebuildBar() } }
         }
-        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.rebuild() }
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.async { self?.rebuild() }   // later, because macOS can send this in the middle of a layout
+        }
         dial.limits = readLimits()
+        migrateTimer()
+        // Hidden, for tests: the mode in use gets a 1-minute timer.
+        if CommandLine.arguments.contains("--test-minute"), readState().on { stay(60) }
         tick()
         engine.publish = { [weak self] c, t in self?.show(c, t) }
         engine.start()
@@ -436,7 +482,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ n: Notification) { engine.stop() }
     func menuWillOpen(_ m: NSMenu) { refresh() }
 
-    func tick() { checkMaxTimer(); checkPlan() }   // the engine brings the temperature
+    func tick() { checkTimer(); checkPlan() }   // the engine brings the temperature
     func show(_ c: Double?, _ t: String) { chip = c.map { String(Int($0)) } ?? "?"; thermal = t; rebuild() }
     func refresh() {
         DispatchQueue.global().async {
@@ -460,17 +506,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let fg = style == 0 ? pill.text : style == 1 && drawnDark ? pill.text : .black
         let title = NSAttributedString(string: text, attributes: [.font: rounded, .foregroundColor: fg])
         let mark = icon(pillIcon(), s.level, fg, unlit: style == 0 ? pill.unlit : nil, size: style == 3 ? 16 : 14)
-        let ts = title.size(), h: CGFloat = 22, w = ceil(mark.size.width) + (style == 3 ? 8 : ceil(ts.width) + 18)
+        let ts = title.size(), h: CGFloat = 22, inner = ceil(mark.size.width) + (style == 3 ? 8 : ceil(ts.width) + 18)
+        let timed = (readTimer()?.until ?? 0) > 0, w = inner + (timed ? 11 : 0)   // room for the clock mark
         let image = NSImage(size: NSSize(width: w, height: h), flipped: false) { r in
-            if style == 3 { mark.draw(in: NSRect(origin: NSPoint(x: 4, y: 3), size: mark.size)); return true }
             if style == 0 { pill.draw(r) }
+            if timed { clockMark(NSPoint(x: w - (style == 3 ? 7 : 11), y: h / 2), fg) }
+            if style == 3 { mark.draw(in: NSRect(origin: NSPoint(x: 4, y: 3), size: mark.size)); return true }
             if style == 1 { let p = NSBezierPath(roundedRect: r.insetBy(dx: 0.9, dy: 0.9), xRadius: 8, yRadius: 8); p.lineWidth = 1.8; outline.setStroke(); p.stroke() }
             mark.draw(in: NSRect(origin: NSPoint(x: 7, y: 4), size: mark.size))
             title.draw(at: NSPoint(x: 11 + mark.size.width, y: (h - ts.height) / 2)); return true
         }
         image.isTemplate = style >= 2
         b.title = ""; b.image = image; b.imagePosition = .imageOnly; item.length = w
-        b.setAccessibilityLabel("Warmth \(name), chip \(chip) degrees")
+        b.setAccessibilityLabel("Warmth \(name), chip \(chip) degrees\(timed ? ", timer on" : "")")
     }
 
     // ---- Glass pop-up: left click. Right click has the menu, with Settings at the bottom. ----
@@ -490,15 +538,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func showMenu() { item.menu = menu; item.button?.performClick(nil); item.menu = nil }
     func openPanel() {
         closePanel(); refresh(); rebuild()
-        guard let b = item.button, let bw = b.window, let v = panel.contentView else { return }
+        guard placePanel() else { return }
+        panel.alphaValue = 0; panel.makeKeyAndOrderFront(nil)
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.16; panel.animator().alphaValue = 1 }
+        outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.closePanel() }
+    }
+    // Under the menu bar item, as high as its content. Called again when a timer row comes or goes.
+    @discardableResult func placePanel() -> Bool {
+        guard let b = item.button, let bw = b.window, let v = panel.contentView else { return false }
         panel.appearance = look; v.layoutSubtreeIfNeeded()
         let size = v.fittingSize, bar = bw.convertToScreen(b.convert(b.bounds, to: nil))
         let area = (bw.screen ?? NSScreen.main)?.visibleFrame ?? bar
         let x = max(area.minX, min(area.maxX - size.width, bar.midX - size.width / 2))
         panel.setFrame(NSRect(x: x, y: bar.minY - size.height, width: size.width, height: size.height), display: true)
-        panel.alphaValue = 0; panel.makeKeyAndOrderFront(nil)
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.16; panel.animator().alphaValue = 1 }
-        outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.closePanel() }
+        return true
     }
     func closePanel() {
         if let o = outside { NSEvent.removeMonitor(o); outside = nil }
@@ -511,6 +564,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dial.level = s.level; dial.on = s.on; dial.chip = Int(chip)
         dial.now = Limits(chip: s.chipMax, threads: s.threads, sims: s.sims, builds: s.builds)
         dial.schedule = week.summary(at: Date())
+        let now = Date(), t = readTimer() ?? ModeTimer()
+        dial.timed = s.on && t.until > 0; dial.picked = t.until > 0 ? t.until - t.from : 0
+        dial.done = t.done(now); dial.left = t.left(now); dial.after = modeName(goBack(s.level, t.until > 0 ? t.then : nil))
+        if outside != nil { DispatchQueue.main.async { if self.outside != nil { self.placePanel() } } }   // open now. Asking the panel itself would create it.
         for w in windows.values { w.appearance = look }
         menu.removeAllItems()
         func add(_ title: String, _ action: Selector?, _ key: String = "") -> NSMenuItem {
@@ -539,26 +596,42 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // ---- Actions ----
-    @objc func toggle() { _ = run("warmth", [readState().on ? "off" : "on"]); rebuild() }
+    @objc func toggle() { _ = run("warmth", [readState().on ? "off" : "on"]); checkTimer(); rebuild() }
     @objc func resumeBuilds() { engine.resumeAll("Resume all in the menu") }
     @objc func setIcon(_ m: NSMenuItem) { prefs.set(m.representedObject as? Int ?? 1, forKey: "pillIcon") }
     @objc func pick(_ m: NSMenuItem) { choose(m.representedObject as? Int ?? 50) }
-    func choose(_ v: Int) {
+    // hold: the schedule holds the mode, so it ends the mode too. Only Forge keeps its own time.
+    func choose(_ v: Int, hold: Bool = false) {
         _ = run("warmth", ["set", String(v)])
-        if v == 100 { startForgeClock() }
+        stay(hold && v != 100 ? 0 : duration(v))
+    }
+    // How long the mode in use stays on, from now. 0 means it stays on.
+    func stay(_ seconds: Int) {
+        _ = run("warmth", seconds > 0 ? ["timer", String(seconds), String(goBack(readState().level))] : ["timer", "off"])
         rebuild()
     }
-    func startForgeClock() { try? String(Date().timeIntervalSince1970).write(toFile: maxSinceFile, atomically: true, encoding: .utf8) }
-    func checkMaxTimer() {
+    func checkTimer() {
         let s = readState()
-        guard s.on, s.level == 100 else { try? FileManager.default.removeItem(atPath: maxSinceFile); return }
-        // No start time yet: Forge was set from the command line, so the clock starts now.
-        guard let t = try? String(contentsOfFile: maxSinceFile, encoding: .utf8), let since = Double(t) else { startForgeClock(); return }
-        let hours = forgeHours()
-        guard Date().timeIntervalSince1970 - since > Double(hours) * 3600 else { return }
-        choose(75)
-        if !(prefs.string(forKey: "planKey") ?? "").isEmpty { prefs.set(75, forKey: "planLevel") }
-        if prefs.bool(forKey: "forgeNotify") { notify("Forge ran for \(plural(hours, "hour")). Back to Build.") }
+        guard s.on else { return }
+        guard let t = readTimer() else { stay(duration(s.level)); return }   // set from the command line: the mode's own time starts now
+        guard t.over(Date()) else { return }
+        let next = goBack(s.level, t.then)
+        choose(next)
+        if !(prefs.string(forKey: "planKey") ?? "").isEmpty { prefs.set(next, forKey: "planLevel") }
+        let text = "\(modeName(s.level)) time is over (\(durationName(t.until - t.from))). Back to \(modeName(next))."
+        engine.switched(s.level, next); log(text)
+        if prefs.bool(forKey: "forgeNotify") { notify(text) }
+    }
+    // Runs once. The mode you are in stays on; a running Forge clock of an older build goes on.
+    func migrateTimer() {
+        guard !prefs.bool(forKey: "timerReady") else { return }
+        prefs.set(true, forKey: "timerReady")
+        if let h = prefs.object(forKey: "forgeHours") as? Int, durations.contains(h * 3600) { prefs.set(h * 3600, forKey: "duration100") }
+        let s = readState(), since = (try? String(contentsOfFile: maxSinceFile, encoding: .utf8)).flatMap(Double.init)
+        try? FileManager.default.removeItem(atPath: maxSinceFile)
+        guard s.on, readTimer() == nil else { return }
+        if s.level == 100, let since, duration(100) > 0 { stay(max(1, Int(since) + duration(100) - Int(Date().timeIntervalSince1970))) }
+        else if s.level != 100 { stay(0) }
     }
     func notify(_ text: String) {
         let n = Process(); n.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -569,7 +642,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for (n, l) in new where l != dial.limits[n] { _ = run("warmth", ["limits", "set"] + [n, l.chip, l.threads, l.sims, l.builds].map(String.init)) }
         dial.limits = readLimits(); rebuild()
     }
-    func resetLimits() { _ = run("warmth", ["limits", "reset"]); dial.limits = readLimits(); rebuild() }
+    func resetLimits() {
+        for m in modes { prefs.removeObject(forKey: "duration\(m.value)"); prefs.removeObject(forKey: "goBack\(m.value)") }
+        _ = run("warmth", ["limits", "reset"]); dial.limits = readLimits(); rebuild()
+    }
 
     // ---- Schedule ----
     var week: Week {
@@ -591,7 +667,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let before = prefs.integer(forKey: "planBefore"); if before > 0 { next = before == 100 ? 75 : before }
         }
         prefs.set(key, forKey: "planKey")
-        if next != s.level { choose(next); notify("Schedule: switched to \(modeName(next)).") }
+        if block != nil, next == s.level, next != 100 { stay(0) }   // the block holds the mode now
+        if next != s.level { choose(next, hold: block != nil); notify("Schedule: switched to \(modeName(next)).") }
     }
 
     // ---- Windows ----
@@ -695,7 +772,6 @@ struct SettingsView: View {
     @AppStorage("theme") private var theme = 0
     @AppStorage("pillName") private var pillName = false
     @AppStorage("forgeNotify") private var forgeNotify = true
-    @AppStorage("forgeHours") private var forgeHours = 2
     @AppStorage("safetyActions") private var safetyActions = false
     @State private var login = false
     static let loginFile = home + "/Library/LaunchAgents/local.warmthmenu.plist"
@@ -727,10 +803,9 @@ struct SettingsView: View {
             } footer: {
                 Text("Over the limit for a minute: extra simulators shut down. 5°C over: all simulators shut down and builds get low priority. Danger: builds pause for up to 90 seconds, then go on. Pausing also needs the watchdog: ./install-login-item.sh --watchdog")
             }
-            Section("Forge") {
-                Toggle("Notify when Forge ends", isOn: $forgeNotify)
-                Picker("Forge never longer than", selection: $forgeHours) { ForEach([1, 2, 4], id: \.self) { Text(plural($0, "hour")).tag($0) } }.pickerStyle(.segmented)
-            }
+            Section {
+                Toggle("Notify when a mode's time is over", isOn: $forgeNotify)
+            } footer: { Text("Level limits sets how long each mode stays on, and the mode after it.") }
             Section {
                 LabeledContent("Level limits") { Button("Edit…") { app.openLimits() } }
                 LabeledContent("Schedule") { Button("Edit…") { app.openSchedule() } }
@@ -747,32 +822,44 @@ struct LimitsView: View {
     @AppStorage("theme") private var theme = 0
     @State private var draft: [Int: Limits] = [:]
     @State private var asking = false
+    @State private var saved = 0   // counts changes, so the time menus show the new choice
     func bind(_ n: Int) -> Binding<Limits> { Binding(get: { draft[n] ?? Limits(chip: 40) }, set: { draft[n] = $0 }) }
     func count(_ what: String, _ mode: String, _ v: Binding<Int>) -> some View {
         Stepper(value: v, in: 1...16) { Text("\(v.wrappedValue)").monospacedDigit().frame(width: 20, alignment: .trailing) }
             .accessibilityLabel("\(mode), \(what)").accessibilityValue("\(v.wrappedValue)")
+    }
+    func stays(_ m: Mode) -> some View {
+        Picker("\(m.name), stay in this mode for", selection: Binding(get: { _ = saved; return duration(m.value) }, set: { prefs.set($0, forKey: "duration\(m.value)"); saved += 1 })) {
+            ForEach(durations, id: \.self) { Text(durationName($0)).tag($0) }
+        }.labelsHidden().frame(width: 100)
+    }
+    func then(_ m: Mode) -> some View {
+        Picker("\(m.name), then go back to", selection: Binding(get: { _ = saved; return goBack(m.value) }, set: { prefs.set($0, forKey: "goBack\(m.value)"); saved += 1 })) {
+            ForEach(modes.filter { $0.value != m.value && $0.value != 100 }, id: \.value) { Text($0.name).tag($0.value) }
+        }.labelsHidden().frame(width: 100)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Drag to change the chip limit of each level. The safe maximum is 90°C.").foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
                 GridRow {
-                    Text("Level"); Text("Chip limit"); Text(""); Text("Threads"); Text("Simulators"); Text("Builds")
+                    Text("Level"); Text("Chip limit"); Text(""); Text("Threads"); Text("Simulators"); Text("Builds"); Text("Stay in this mode for"); Text("Then go back to:")
                 }.font(.caption).foregroundStyle(.secondary)
                 ForEach(modes, id: \.value) { m in
                     let l = bind(m.value)
                     GridRow {
                         HStack(spacing: 9) { Tile(level: m.value, size: 30); Text(m.name).fontWeight(.semibold) }
                         Slider(value: Binding(get: { Double(l.wrappedValue.chip) }, set: { l.wrappedValue.chip = Int($0.rounded()) }), in: 40...90)
-                            .tint(Color(nsColor: tile(themeStops(theme), m.value)[0])).frame(width: 210)
+                            .tint(Color(nsColor: tile(themeStops(theme), m.value)[0])).frame(width: 160)
                             .accessibilityLabel("\(m.name) chip limit").accessibilityValue("\(l.wrappedValue.chip) degrees")
                         Text("\(l.wrappedValue.chip)°C").monospacedDigit().frame(width: 44, alignment: .trailing)
                         count("threads", m.name, l.threads); count("simulators", m.name, l.sims); count("builds", m.name, l.builds)
+                        stays(m); then(m)
                     }
                 }
             }
             HStack {
-                Text("Saved as you change them.").font(.caption).foregroundStyle(.secondary)
+                Text("Saved as you change them. A new time counts from the next time you pick the mode.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Reset to Defaults…") { asking = true }
             }
@@ -786,9 +873,9 @@ struct LimitsView: View {
             app.saveLimits(draft)
         }
         .alert("Reset all level limits?", isPresented: $asking) {
-            Button("Reset", role: .destructive) { app.resetLimits(); draft = dial.limits }
+            Button("Reset", role: .destructive) { app.resetLimits(); draft = dial.limits; saved += 1 }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("Your own numbers for all six levels are removed.") }
+        } message: { Text("Your own numbers and times for all six levels are removed.") }
     }
 }
 
@@ -897,6 +984,11 @@ final class Dial: ObservableObject {
     @Published var now = Limits()                // limits of the level in use
     @Published var limits: [Int: Limits] = [:]   // limits of all six levels
     @Published var schedule = ""
+    @Published var timed = false    // a timer runs
+    @Published var picked = 0       // how long it is in seconds
+    @Published var done = 0.0
+    @Published var left = ""
+    @Published var after = ""
 }
 
 // The pop-up: one strip of levels on smoked glass. Detailed, Simple or Compact (Settings, Panel detail).
@@ -926,6 +1018,31 @@ struct DialView: View {
             }
         }
     }
+    var solid: Color { scheme == .dark ? Color(white: 0.92) : Color(white: 0.1) }   // glass dims .primary, these stay readable
+    // How long the mode in use stays on, only for this time. Settings, Level limits has the usual time of each mode.
+    var stay: some View {
+        VStack(spacing: 7) {
+            Text("Stay in this mode for").font(.system(size: 12, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(durations, id: \.self) { d in
+                    let on = dial.on && dial.picked == d
+                    Button { app.stay(d) } label: {
+                        Text(durationName(d)).font(.system(size: 12, weight: on ? .bold : .medium, design: .rounded)).frame(maxWidth: .infinity, minHeight: 26)
+                            .foregroundStyle(on ? (scheme == .dark ? Color.black : .white) : .primary)
+                            .background(on ? solid : Color.primary.opacity(0.1), in: .capsule).contentShape(.capsule)
+                    }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            if dial.timed {
+                HStack(spacing: 10) {
+                    Capsule().fill(.primary.opacity(0.12)).frame(height: 4)
+                        .overlay(alignment: .leading) { GeometryReader { g in Capsule().fill(solid.opacity(0.8)).frame(width: g.size.width * dial.done) } }
+                    Text(dial.left).font(.system(size: 12, weight: .semibold)).monospacedDigit().fixedSize()
+                }.accessibilityElement(children: .combine)
+                Text("Goes back to \(dial.after) after that.").font(.system(size: 11)).foregroundStyle(.primary.opacity(0.75)).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.opacity(dial.on ? 1 : 0.4).disabled(!dial.on)
+    }
     func heatBar(_ height: CGFloat) -> some View {
         Capsule().fill(.primary.opacity(0.12)).frame(height: height)
             .overlay(alignment: .leading) {
@@ -947,10 +1064,12 @@ struct DialView: View {
                     power
                 }
                 strip
+                stay
                 heatBar(6)
             } else {
                 HStack { Text("Warmth").font(.system(size: 16, weight: .bold, design: .rounded)); Spacer(); power }
                 strip
+                stay
                 HStack(spacing: 5) {
                     Text(name).fontWeight(.bold)
                     if dial.on { Text("up to \(dial.now.chip)°C").foregroundStyle(.primary.opacity(0.75)) }
@@ -989,7 +1108,7 @@ struct PanelSample: View {
     let dial: Dial, app: App
     var body: some View {
         let d = DialView(dial: dial, app: app)
-        VStack(spacing: 12) { d.strip; d.heatBar(10) }.padding(16).frame(width: 340).background(Color(white: 0.16))
+        VStack(spacing: 12) { d.strip; d.stay; d.heatBar(10) }.padding(16).frame(width: 340).background(Color(white: 0.16))
     }
 }
 
@@ -1077,6 +1196,22 @@ if CommandLine.arguments.contains("--test-plan") {
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
+// Debug: `WarmthMenu --test-timer` checks the mode timer rules and quits. It looks at the built-in times, not at yours.
+if CommandLine.arguments.contains("--test-timer") {
+    let t = ModeTimer(from: 1000, until: 1000 + 14400, then: 35), d = { (s: Int) in Date(timeIntervalSince1970: Double(1000 + s)) }
+    let checks: [(String, Bool)] = [
+        ("runs until the last second", !t.over(d(14399)) && t.over(d(14400))),
+        ("long over counts as over", t.over(d(999_999))),
+        ("Stay on is never over", !ModeTimer().over(d(999_999)) && ModeTimer().done(d(5)) == 0),
+        ("time left", [0, 5340, 5400, 10800, 12000, 14399].map { t.left(d($0)) } == ["4 h left", "2 h 31 min left", "2 h 30 min left", "1 h left", "40 min left", "1 min left"]),
+        ("progress", t.done(d(7200)) == 0.5 && t.done(d(-50)) == 0 && t.done(d(99_999)) == 1),
+        ("names", durations.map(durationName) == ["30 min", "1 hour", "2 hours", "4 hours", "8 hours", "12 hours", "24 hours", "Stay on"]),
+        ("built-in times", modes.map { defaultDuration[$0.value] ?? 0 } == [0, 0, 0, 0, 14400, 7200]),
+        ("Forge goes back to Build, Build to Lap", defaultGoBack[100] == 75 && defaultGoBack[75] == 35),
+        ("never back to Forge, itself or nothing", [100, 75, 0, 42].allSatisfy { ![100, 75, 0, 42].contains(goBack(75, $0)) })]
+    for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
+    exit(checks.allSatisfy(\.1) ? 0 : 1)
+}
 // Debug: `WarmthMenu --test-safety` checks the safety rules and quits.
 if CommandLine.arguments.contains("--test-safety") {
     // Feeds one reading every 10 s and returns the stage after each.
@@ -1116,9 +1251,21 @@ if CommandLine.arguments.contains("--tips") {
 // Debug: `WarmthMenu --panel out.png -panelLook 1` draws the level strip in dark mode and quits (glass cannot be drawn to a file).
 if let i = CommandLine.arguments.firstIndex(of: "--panel"), i + 1 < CommandLine.arguments.count {
     delegate.dial.level = 55; delegate.dial.on = true; delegate.dial.chip = 61; delegate.dial.now = Limits(chip: 68, threads: 3, sims: 2, builds: 1)
+    delegate.dial.timed = true; delegate.dial.picked = 14400; delegate.dial.done = 0.37; delegate.dial.left = "2 h 31 min left"; delegate.dial.after = "Lap"
     MainActor.assumeIsolated {
         let r = ImageRenderer(content: PanelSample(dial: delegate.dial, app: delegate).environment(\.colorScheme, .dark)); r.scale = 2
         if let t = r.nsImage?.tiffRepresentation { try? NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1])) }
+    }
+    exit(0)
+}
+// Debug: `WarmthMenu --pill out.png` draws your pill as it is now, with the clock mark if a timer runs, and quits.
+if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--pill" {
+    delegate.chip = readSensors().chip.map { String(Int($0)) } ?? "?"; delegate.rebuildBar()
+    if let image = delegate.item.button?.image, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(image.size.width * 6), pixelsHigh: Int(image.size.height * 6), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+        rep.size = image.size; NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        if image.isTemplate { NSColor.white.setFill(); NSRect(origin: .zero, size: image.size).fill() }
+        image.draw(in: NSRect(origin: .zero, size: image.size)); NSGraphicsContext.current = nil
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
     }
     exit(0)
 }

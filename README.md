@@ -47,12 +47,36 @@ The old single Pill colour setting is moved to the new ones at the first start. 
 
 `./WarmthMenu --sheet out.png` draws every colour, opacity and icon at every level. `--test-look` checks the move from the old setting.
 
+## Mode duration
+
+Each mode can end by itself and go back to a calmer one.
+
+- In the pop-up, under the modes: **Stay in this mode for** 30 min, 1, 2, 4, 8, 12 or 24 hours, or **Stay on**. This counts only for this time.
+- Settings > Level limits sets the usual time of each mode, and **Then go back to**. Picking a mode starts its usual time.
+
+| Mode | Usual time | Then goes back to |
+| --- | --- | --- |
+| Sleep, Hush, Lap, Design | Stay on | Hush, Sleep, Hush, Lap (only used when you pick a time) |
+| Build | 4 hours | Lap |
+| Forge | 2 hours | Build |
+
+While a timer runs, the pop-up shows a bar with the time left and the pill has a small clock. When the time is over, the app switches the mode, shows a quiet notification and writes it to the log and to `last_switch` in the status file. The mode it goes back to starts its own usual time, so Forge goes to Build and 4 hours later to Lap.
+
+- The end time is in `~/.nook-warmth-level`, so a restart does not lose it. If the time ends while the app is closed, the switch happens at the next start.
+- Switching the warmth limit off ends the timer.
+- A schedule block holds its mode until the block ends. Only Forge keeps its own time.
+- Forge is never a mode to go back to.
+
+`./WarmthMenu --test-timer` checks these rules. `--test-minute` starts the app with a 1-minute timer on the mode in use.
+
 ## Command line
 
 ```bash
 ./heat-check
 ./warmth set 55
 ./warmth go && echo "ok to start a heavy job"
+./warmth timer 7200 35           # stay in this level for 2 hours, then go back to level 35
+./warmth timer off               # stay on
 ./warmth limits                  # level, chip limit, threads, simulators, builds, own numbers (0/1)
 ./warmth limits set 55 70 4 2 1  # your own limits for Design, never above 90 C
 ./warmth limits reset
@@ -74,7 +98,7 @@ Pausing also needs the watchdog, which lets builds go on if the app crashes. It 
 
 ## For Claude and other tools
 
-The app writes `~/Library/Application Support/WarmthDial/thermal.json` every 10 seconds. If its `timestamp` is older than 30 seconds, the state is unknown: do not start heavy jobs. `warmth status --json` gives the same fields, measured now.
+The app writes `~/Library/Application Support/WarmthDial/thermal.json` every 10 seconds. If its `timestamp` is older than 30 seconds, the state is unknown: do not start heavy jobs. `mode_until` and `mode_after` tell when the mode ends and which level follows; they are `null` without a timer. `warmth status --json` gives the same fields, except `last_switch`, measured now.
 
 Nothing is connected to Claude until you run one of these. Each one copies your settings file first, and `off` undoes it.
 

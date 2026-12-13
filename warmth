@@ -4,6 +4,8 @@
 #        warmth set N          set warmth 1-100 and turn it on
 #        warmth status --json the same as JSON, like the app's thermal.json, but measured now
 #        warmth on | off       turn the limit on or off
+#        warmth timer SEC THEN stay in this level for SEC seconds, then go back to level THEN (the app does the switch)
+#        warmth timer off      stay in this level, no timer
 #        warmth table          show example points
 #        warmth go             exit 0 = a new heavy job may start, 1 = hold
 #        warmth limits         list the six power levels: level chipC threads simulators builds custom(0/1)
@@ -37,9 +39,11 @@ calc() { # N -> "chipC threads simulators builds", your own numbers first
 }
 table() { for n in 15 35 55 75 100; do echo "$n $(calc $n)"; done; }
 
-write_file() { # level enabled
+# timer_until=0 means the level stays on. No timer lines at all: nobody chose yet, and the app starts the mode's own time.
+write_file() { # level enabled [keep]   keep: the timer goes on
+  local c t s b
   read -r c t s b < <(calc "$1")
-  cat > "$file" <<F
+  { cat <<F
 level=$1
 enabled=$2
 max_chip_c=$c
@@ -48,11 +52,13 @@ max_simulators=$s
 max_builds=$b
 note=Warmth 1-100. Limit is the hottest chip sensor in C. Thermal state serious or critical is always too hot.
 F
+    if [[ ${3:-} == keep && -n ${timer_until:-} ]]; then printf 'timer_from=%d\ntimer_until=%d\ntimer_then=%d\n' "${timer_from:-0}" "$timer_until" "${timer_then:-0}"; fi
+  } > "$file.$$" && mv "$file.$$" "$file"   # never a half-written file
 }
 
 [[ -f $file ]] || write_file 50 0
 # eval, not source <(...): macOS bash 3.2 reads nothing from a sourced <(...). Digits only, so it is safe.
-eval "$(grep -E '^(level|enabled|max_chip_c|max_threads|max_simulators|max_builds)=[0-9]+$' "$file")"
+eval "$(grep -E '^(level|enabled|max_chip_c|max_threads|max_simulators|max_builds|timer_from|timer_until|timer_then)=[0-9]+$' "$file")"
 
 live() { # prints: chipC thermal
   [[ -x "$dir/sensors" ]] || swiftc -O "$dir/sensors.swift" -o "$dir/sensors" >/dev/null 2>&1
@@ -60,10 +66,11 @@ live() { # prints: chipC thermal
 }
 
 json() { # the fields of the app's status file, from live sensors
-  local chip thermal mode=custom safety=ok on=false pid
+  local chip thermal mode=custom safety=ok on=false pid until=null after=null
   read -r chip thermal < <(live)
   case $level in 5) mode=Sleep ;; 15) mode=Hush ;; 35) mode=Lap ;; 55) mode=Design ;; 75) mode=Build ;; 100) mode=Forge ;; esac
   [[ $enabled == 1 ]] && on=true
+  if [[ $on == true ]] && (( ${timer_until:-0} > 0 )); then until="\"$(date -u -r "$timer_until" +%Y-%m-%dT%H:%M:%SZ)\""; after=${timer_then:-0}; fi
   # One reading, no waiting for three like the app does.
   if [[ $chip == "?" ]]; then chip=null
   elif [[ $on == true ]] && (( ${chip%.*} >= max_chip_c + 5 )); then safety=hot
@@ -71,9 +78,9 @@ json() { # the fields of the app's status file, from live sensors
   [[ $thermal == serious || $thermal == critical ]] && safety=danger
   [[ -s "$HOME/Library/Application Support/WarmthDial/pause.json" ]] && safety=paused
   pid=$(pgrep -x WarmthMenu | head -1)
-  printf '{"schema":1,"timestamp":"%s","max_age_s":30,"enabled":%s,"level":%d,"mode":"%s","chip_temp_c":%s,"chip_limit_c":%d,"thermal_state":"%s","max_threads":%d,"max_simulators":%d,"max_builds":%d,"simulators_booted":%d,"xcodebuild_running":%d,"safety":"%s","app_pid":%d}\n' \
+  printf '{"schema":1,"timestamp":"%s","max_age_s":30,"enabled":%s,"level":%d,"mode":"%s","chip_temp_c":%s,"chip_limit_c":%d,"thermal_state":"%s","max_threads":%d,"max_simulators":%d,"max_builds":%d,"simulators_booted":%d,"xcodebuild_running":%d,"safety":"%s","mode_until":%s,"mode_after":%s,"app_pid":%d}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$on" "$level" "$mode" "$chip" "$max_chip_c" "$thermal" "$max_threads" "$max_simulators" "$max_builds" \
-    "$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)" "$(pgrep -U "$(id -u)" -x xcodebuild | wc -l)" "$safety" "${pid:-0}"
+    "$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)" "$(pgrep -U "$(id -u)" -x xcodebuild | wc -l)" "$safety" "$until" "$after" "${pid:-0}"
 }
 
 is_level() { [[ " $levels " == *" $1 "* ]]; }
@@ -97,14 +104,20 @@ limits() {
            else echo "levels: $levels" >&2; exit 2; fi ;;
     *) echo "usage: warmth limits [set LEVEL CHIP THREADS SIMULATORS BUILDS | reset [LEVEL]]" >&2; exit 2 ;;
   esac
-  write_file "$level" "$enabled"   # the level in use may have new limits
+  write_file "$level" "$enabled" keep   # the level in use may have new limits
 }
 
 case ${1:-} in
   limits) shift; limits "$@" ;;
   set) [[ ${2:-} =~ ^([1-9][0-9]?|100)$ ]] || { echo "warmth must be 1-100" >&2; exit 2; }
        write_file "$2" 1; echo "Warmth $2 is on." ;;
-  on)  write_file "$level" 1; echo "Warmth limit on (level $level)." ;;
+  timer) [[ $enabled == 1 ]] || { echo "the warmth limit is off" >&2; exit 2; }
+       if [[ ${2:-} == off ]]; then timer_from=0 timer_until=0 timer_then=0
+       elif [[ ${2:-} =~ ^[1-9][0-9]{0,5}$ && ${3:-} =~ ^([1-9][0-9]?|100)$ && $3 != "$level" ]]; then
+         timer_from=$(date +%s); timer_until=$(( timer_from + $2 )); timer_then=$3
+       else echo "usage: warmth timer SECONDS THEN_LEVEL | off" >&2; exit 2; fi
+       write_file "$level" 1 keep; echo "Timer saved." ;;
+  on)  write_file "$level" 1 keep; echo "Warmth limit on (level $level)." ;;
   off) write_file "$level" 0; echo "Warmth limit off." ;;
   table) printf "Warmth Max chip  Threads  Simulators  Builds\n"
          table | awk '{printf "%-6s %-4s C    %-8s %-11s %s\n",$1,$2,$3,$4,$5}' ;;
@@ -123,5 +136,5 @@ case ${1:-} in
        state=off; [[ $enabled == 1 ]] && state=on
        echo "Warmth $level ($state): chip may reach ${max_chip_c}°C, $max_threads threads, $max_simulators simulators, $max_builds builds."
        echo "Now: chip ${chip}°C, thermal $thermal." ;;
-  *) echo "usage: warmth [status [--json]|set N|on|off|table|limits|go]" >&2; exit 2 ;;
+  *) echo "usage: warmth [status [--json]|set N|timer SEC THEN|timer off|on|off|table|limits|go]" >&2; exit 2 ;;
 esac
