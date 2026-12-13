@@ -34,7 +34,7 @@ swiftc -O WarmthMenu.swift -o WarmthMenu
 
 ## The pill
 
-Settings > Look changes how the menu bar pill looks. The small menu bar at the top of Settings shows your pill while you change it. The icon fills up with the level (1-100). Pill colour, text colour and opacity are separate, so every mix works, for example Deep dusk with Grey text.
+Settings has three tabs: Menu bar icon, Main panel (what opens when you click the icon) and General. The first tab changes how the menu bar pill looks. The small menu bar at the top of Settings shows your pill while you change it. The icon fills up with the level (1-100). Pill colour, text colour and opacity are separate, so every mix works, for example Deep dusk with Grey text.
 
 | Setting | Choices |
 | --- | --- |
@@ -56,7 +56,7 @@ The old single Pill colour setting is moved to the new ones at the first start. 
 Each mode can end by itself and go back to a calmer one.
 
 - In the pop-up, under the modes: **Stay in this mode for** 30 min, 1, 2, 4, 8, 12 or 24 hours, or **Stay on**. This counts only for this time.
-- Settings > Level limits sets the usual time of each mode, and **Then go back to**. Picking a mode starts its usual time.
+- Settings > General > Level limits sets the usual time of each mode, and **Then go back to**. Picking a mode starts its usual time.
 
 | Mode | Usual time | Then goes back to |
 | --- | --- | --- |
@@ -89,7 +89,7 @@ While a timer runs, the pop-up shows a bar with the time left and the pill has a
 
 ## Safety actions: OFF by default
 
-**The app does nothing to your Mac until you switch on Settings > Safety actions yourself.** While it is off, the app closes no simulators, changes no priorities and pauses nothing. It only shows the temperature and writes the status file.
+**The app does nothing to your Mac until you switch on Settings > General > Safety actions yourself.** While it is off, the app closes no simulators, changes no priorities and pauses nothing. It only shows the temperature and writes the status file.
 
 When it is on:
 

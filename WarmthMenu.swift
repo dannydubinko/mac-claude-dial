@@ -792,7 +792,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func show<V: View>(_ title: String, _ view: V) {
         closePanel()
         let w = windows[title] ?? {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: view))
+            let host = NSHostingController(rootView: view); host.sizingOptions = .preferredContentSize   // the window follows the height of the open tab
+            let w = NSWindow(contentViewController: host)
             w.title = title; w.styleMask = [.titled, .closable, .miniaturizable]; w.isReleasedWhenClosed = false; w.center(); windows[title] = w; return w
         }()
         w.appearance = look; NSApp.activate(); w.makeKeyAndOrderFront(nil)
@@ -918,6 +919,7 @@ struct SettingsView: View {
     @AppStorage("forgeNotify") private var forgeNotify = true
     @AppStorage("safetyActions") private var safetyActions = false
     @State private var login = false
+    @State private var tab = 0
     static let loginFile = home + "/Library/LaunchAgents/local.warmthmenu.plist"
     func choice(_ title: String, _ names: [String], _ value: Binding<Int>) -> some View {
         Picker(title, selection: value) { ForEach(names.indices, id: \.self) { Text(names[$0]).tag($0) } }.pickerStyle(.segmented)
@@ -925,43 +927,52 @@ struct SettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
         BarStrip(copy: app.copy).zIndex(1)
+        // One tab for what you see in the menu bar, one for what opens after a click on it, one for the rest.
+        Picker("Settings for", selection: $tab) { Text("Menu bar icon").tag(0); Text("Main panel").tag(1); Text("General").tag(2) }
+            .pickerStyle(.segmented).labelsHidden().controlSize(.large).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8).zIndex(1)
         Form {
-            Section {
-                Toggle("Start at login", isOn: Binding(get: { login }, set: {
-                    _ = run("install-login-item.sh", $0 ? [] : ["--off"]); login = FileManager.default.fileExists(atPath: Self.loginFile)
-                }))
-                choice("Appearance", ["Default", "Dark", "Light"], $appearance)
-            }
-            Section("Look") {
-                choice("Panel look", lookNames, $panelLook)
-                choice("Panel detail", detailNames, $detail)
-                choice("Panel colours", themes.map(\.name), $theme)
-                choice("Menu bar pill", pillNames, $pill)
-                choice("Icon", iconStyles, $pillIcon)
-                // Outline has no background. Plain and Icon get their colour from macOS.
-                Picker("Pill colour", selection: $pillFill) { ForEach(pillFills.indices, id: \.self) { Text(pillFills[$0]).tag($0) } }.disabled(pill > 0)
-                Picker("Text and icon colour", selection: $pillText) { ForEach(pillTexts.indices, id: \.self) { Text(pillTexts[$0]).tag($0) } }.disabled(pill > 1)
-                Picker("Pill opacity", selection: $pillOpacity) { ForEach(pillOpacities, id: \.self) { Text("\($0)%").tag($0) } }.pickerStyle(.segmented).disabled(pill > 0)
-                Toggle("Show mode name in the menu bar", isOn: $pillName).disabled(pill == 3)
-            }
-            Section {
-                Toggle("Safety actions", isOn: $safetyActions).onChange(of: safetyActions) { _, on in if !on { app.engine.resumeAll("safety actions switched off") } }
-            } footer: {
-                Text("Over the limit for a minute: extra simulators shut down. 5°C over: all simulators shut down and builds get low priority. Danger: builds pause for up to 90 seconds, then go on. Pausing also needs the watchdog: ./install-login-item.sh --watchdog")
-            }
-            Section {
-                Toggle("Notify when a mode's time is over", isOn: $forgeNotify)
-            } footer: { Text("Level limits sets how long each mode stays on, and the mode after it.") }
-            Section {
-                LabeledContent("Level limits") { Button("Edit…") { app.openLimits() } }
-                LabeledContent("Schedule") { Button("Edit…") { app.openSchedule() } }
+            if tab == 0 {
+                // The icon style shows in the main panel too, so its row says so.
+                Section("Menu bar icon") {
+                    choice("Menu bar pill", pillNames, $pill)
+                    Picker(selection: $pillIcon) { ForEach(iconStyles.indices, id: \.self) { Text(iconStyles[$0]).tag($0) } } label: { Text("Icon"); Text("Also in the main panel") }.pickerStyle(.segmented)
+                    // Outline has no background. Plain and Icon get their colour from macOS.
+                    Picker("Pill colour", selection: $pillFill) { ForEach(pillFills.indices, id: \.self) { Text(pillFills[$0]).tag($0) } }.disabled(pill > 0)
+                    Picker("Text and icon colour", selection: $pillText) { ForEach(pillTexts.indices, id: \.self) { Text(pillTexts[$0]).tag($0) } }.disabled(pill > 1)
+                    Picker("Pill opacity", selection: $pillOpacity) { ForEach(pillOpacities, id: \.self) { Text("\($0)%").tag($0) } }.pickerStyle(.segmented).disabled(pill > 0)
+                    Toggle("Show mode name in the menu bar", isOn: $pillName).disabled(pill == 3)
+                }
+            } else if tab == 1 {
+                Section("Main panel, opens when you click the icon") {
+                    choice("Panel look", lookNames, $panelLook)
+                    choice("Panel detail", detailNames, $detail)
+                    choice("Panel colours", themes.map(\.name), $theme)
+                    Picker(selection: $appearance) { ForEach(0..<3, id: \.self) { Text(["Default", "Dark", "Light"][$0]).tag($0) } } label: { Text("Appearance"); Text("Also for the settings windows") }.pickerStyle(.segmented)
+                }
+            } else {
+                Section {
+                    Toggle("Safety actions", isOn: $safetyActions).onChange(of: safetyActions) { _, on in if !on { app.engine.resumeAll("safety actions switched off") } }
+                } footer: {
+                    Text("Over the limit for a minute: extra simulators shut down. 5°C over: all simulators shut down and builds get low priority. Danger: builds pause for up to 90 seconds, then go on. Pausing also needs the watchdog: ./install-login-item.sh --watchdog")
+                }
+                Section {
+                    Toggle("Start at login", isOn: Binding(get: { login }, set: {
+                        _ = run("install-login-item.sh", $0 ? [] : ["--off"]); login = FileManager.default.fileExists(atPath: Self.loginFile)
+                    }))
+                    Toggle("Notify when a mode's time is over", isOn: $forgeNotify)
+                } footer: { Text("Level limits sets how long each mode stays on, and the mode after it.") }
+                Section {
+                    LabeledContent("Level limits") { Button("Edit…") { app.openLimits() } }
+                    LabeledContent("Schedule") { Button("Edit…") { app.openSchedule() } }
+                }
             }
         }
-        .formStyle(.grouped).padding(.top, -10)
-        // Never taller than the screen: title bar and strip are 66. The settings scroll under the strip then.
-        .frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 70)
+        .formStyle(.grouped).id(tab).padding(.top, -10)   // a fresh form for each tab, so the window gets the right height
+        // Never taller than the screen: title bar, strip and tabs are 118. The settings scroll under the strip then.
+        .frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 122)
         }
         .frame(width: 500).fixedSize(horizontal: false, vertical: true)
+        .frame(maxHeight: .infinity, alignment: .top)   // the strip stays at the top if the window is a little taller
         .onAppear { login = FileManager.default.fileExists(atPath: Self.loginFile) }
     }
 }
