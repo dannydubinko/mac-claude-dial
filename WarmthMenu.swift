@@ -794,6 +794,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         item.button?.target = self; item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        if #available(macOS 27, *) { item.expandedInterfaceDelegate = self }
         // Cmd-W closes the settings windows. The app has no visible main menu.
         let main = NSMenu(), file = NSMenuItem(), sub = NSMenu()
         sub.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")); file.submenu = sub; main.addItem(file); NSApp.mainMenu = main
@@ -922,20 +923,26 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return p
     }()
     var outside: Any?
+    var sessionOpened = 0.0   // when macOS itself opened the pop-up
     var closedOutside = 0.0   // when a click outside the pop-up closed it
     @objc func clicked() {
         if NSApp.currentEvent?.type == .rightMouseDown { closePanel(); showMenu(); return }
         // The same click just closed the pop-up (the icon on a second screen): do not open it again.
         if ProcessInfo.processInfo.systemUptime - closedOutside < 0.3 { closedOutside = 0; return }
-        panel.isVisible ? closePanel() : openPanel()
+        if ProcessInfo.processInfo.systemUptime - sessionOpened < 0.3 { return }
+        if panel.isVisible { closePanel(); closedOutside = ProcessInfo.processInfo.systemUptime } else { openPanel() }
     }
-    func showMenu() { item.menu = menu; item.button?.performClick(nil); item.menu = nil }
+    var menuShown = 0.0
+    func showMenu() { menuShown = ProcessInfo.processInfo.systemUptime; item.menu = menu; item.button?.performClick(nil); item.menu = nil }
     func openPanel() {
-        closePanel(); engine.watch(true); updateDial()
+        if outside != nil { closePanel() }   // not when it is closed: that would end the new session
+        engine.watch(true); updateDial()
         guard placePanel() else { engine.watch(false); return }
         panel.alphaValue = 0; panel.makeKeyAndOrderFront(nil)
         NSAnimationContext.runAnimationGroup { $0.duration = 0.16; panel.animator().alphaValue = 1 }
         outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.clickedOutside(NSEvent.mouseLocation) }
+        // macOS 26: light the icon after the click, because the end of a click turns the light off. macOS 27 does it with the session below.
+        if #unavailable(macOS 27) { RunLoop.main.perform(inModes: [.default]) { [weak self] in if let self, self.outside != nil { self.item.button?.highlight(true) } } }
     }
     // macOS can report a click on the icon here too, before clicked(). Closing here would make clicked() open the pop-up again.
     func clickedOutside(_ p: NSPoint) {
@@ -955,6 +962,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func closePanel() {
         if let o = outside { NSEvent.removeMonitor(o); outside = nil; engine.watch(false) }
         if panel.isVisible { panel.orderOut(nil) }
+        if #available(macOS 27, *) { item.expandedInterfaceSession?.cancel() } else { item.button?.highlight(false) }
+    }
+    // macOS 27 keeps the icon lit while a session runs. A click can arrive here, in clicked(), or in both: the second one does nothing.
+    @available(macOS 27, *) func statusItem(_ s: NSStatusItem, didBegin session: NSStatusItemExpandedInterfaceSession) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if NSEvent.pressedMouseButtons & 2 != 0 {   // right click: the menu, not the pop-up. currentEvent is not the click here.
+            session.cancel()
+            DispatchQueue.main.async { if now - self.menuShown > 0.3 { self.closePanel(); self.showMenu() } }
+            return
+        }
+        if now - closedOutside < 0.3 { session.cancel(); return }
+        if outside == nil { openPanel(); sessionOpened = now }
+    }
+    @available(macOS 27, *) func statusItemDidEndExpandedInterfaceSession(_ s: NSStatusItem, animated: Bool) {
+        if outside != nil { closePanel(); closedOutside = ProcessInfo.processInfo.systemUptime }
     }
 
     // The pop-up and the menu cost nothing while they are closed: they are filled when they open.
@@ -1452,6 +1474,8 @@ struct ScheduleView: View {
         .onChange(of: week) { _, new in if new != app.week { app.week = new } }
     }
 }
+
+@available(macOS 27, *) extension App: NSStatusItemExpandedInterfaceDelegate {}
 
 final class GlassPanel: NSPanel {
     override var canBecomeKey: Bool { true }
