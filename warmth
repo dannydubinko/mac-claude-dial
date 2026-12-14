@@ -9,16 +9,18 @@
 #        warmth table          show example points
 #        warmth go build       may a build or test start? exit 0 = yes, 1 = hold, and one line that says why
 #        warmth go simulator   may a new simulator boot? Too many simulators holds only this one, never a build
+#        warmth go KIND --start  the same, and a yes counts as the start of the job. Only the build gate asks this way.
+#                              Forge has no fixed number of jobs: there a build or simulator waits while another one started less than a minute ago
 #        warmth go thread      may one more worker thread start? Only heat, load and memory count, not simulators or builds
 #        warmth go             the strict question, the same as `go simulator`: may any heavy job start?
 #        warmth pace           how hard Claude may work in this mode, and how many more jobs fit by number (--json: the same as JSON)
 #                              It counts only. `warmth go` still decides about each job
-#                              In Build and Forge the fans count too: much cooling left = 1 more build and thread, almost none left while the chip gets warmer = hold
+#                              The fans count too: in Build much cooling left = 1 more build and thread, in Build and Forge almost none left while the chip gets warmer = hold
 #        warmth wait KIND      wait until `warmth go KIND` says yes, then end with exit 0. Claude runs it in the background, so its end wakes Claude.
 #                              First come, first served. After about 2 hours without room: exit 3
 #        warmth jobs           which jobs of Claude are slowed or paused now, and which simulators Claude started
 #        warmth sims reduce N | restore N    for the app: shut down idle simulators that Claude started until N are left, or start one of them again
-#        warmth limits         list the six power levels: level chipC threads simulators builds custom(0/1)
+#        warmth limits         list the five power levels: level chipC threads simulators builds custom(0/1). 99 = no fixed limit, only in Forge
 #        warmth limits set N C T S B    your own limits for one level (chip 40-90 C)
 #        warmth limits reset [N]        back to the defaults, for one level or for all
 # Your own limits are saved in ~/.nook-warmth-limits. Without that file the defaults below count.
@@ -27,12 +29,13 @@ export LC_ALL=C
 dir="$(cd "$(dirname "$0")" && pwd)"
 file="$HOME/.nook-warmth-level"
 custom="$HOME/.nook-warmth-limits"
-levels="5 15 35 55 75 100"
+levels="5 35 55 75 100"
 support="$HOME/Library/Application Support/WarmthDial"
 max_safe_c=90
+no_limit=99   # in Forge: no fixed number of threads, simulators and builds. Heat, fans, memory and load still hold new jobs
 
 # Warmth is 1-100. 100 = hottest safe level for productive work (chip 90 C, below throttling).
-# limit C = 40 + N/2. Allowed jobs step up every 25 points.
+# limit C = 40 + N/2. Allowed jobs step up every 25 points. Forge has no fixed number.
 calc() { # N -> "chipC threads simulators builds", your own numbers first
   local n=$1 c t s b
   if [[ -f $custom ]]; then
@@ -41,14 +44,14 @@ calc() { # N -> "chipC threads simulators builds", your own numbers first
     [[ -n $c ]] && { echo "$c $t $s $b"; return; }
   fi
   c=$(( 40 + (n + 1) / 2 ))
-  if   (( n >= 100 )); then t=5; s=4; b=3
+  if   (( n >= 100 )); then t=$no_limit; s=$no_limit; b=$no_limit
   elif (( n >= 75 ));  then t=4; s=3; b=2
   elif (( n >= 50 ));  then t=3; s=2; b=1
   elif (( n >= 25 ));  then t=2; s=1; b=1
   else t=1; s=1; b=1; fi
   echo "$c $t $s $b"
 }
-table() { for n in 15 35 55 75 100; do echo "$n $(calc $n)"; done; }
+table() { for n in $levels; do echo "$n $(calc $n)"; done; }
 
 # timer_until=0 means the level stays on. No timer lines at all: nobody chose yet, and the app starts the mode's own time.
 write_file() { # level enabled [keep]   keep: the timer goes on
@@ -72,7 +75,7 @@ F
 eval "$(grep -E '^(level|enabled|max_chip_c|max_threads|max_simulators|max_builds|timer_from|timer_until|timer_then)=[0-9]+$' "$file")"
 
 # The fans, from the app's status file: the app looks at them all the time, and only that shows if the chip gets warmer. The rules are in WarmthMenu.swift, FanRules.
-# Build and Forge only. Over 75 s old, another mode, no app or a broken file: unknown, and then the fans change nothing.
+# The hold is for Build and Forge, the extra room only for a mode with a fixed number of builds. Over 75 s old, another mode, no app or a broken file: unknown, and then the fans change nothing.
 fan_count=null fan_rpm=null fan_max_rpm=null fan_headroom=null fan_state=unknown fan_bonus=0
 fans() { # [chipC]: adds the bonus to max_threads and max_builds. With a chip reading from now, the bonus ends less than 5 C under the limit
   local f more
@@ -84,7 +87,7 @@ fans() { # [chipC]: adds the bonus to max_threads and max_builds. With a chip re
     "$support/thermal.json" 2>/dev/null) && [[ -n $f ]] || return 0
   read -r fan_count fan_rpm fan_max_rpm fan_headroom fan_state more <<< "$f"
   [[ $enabled == 1 && ( $level == 75 || $level == 100 ) ]] || { fan_state=normal; return 0; }
-  if [[ $more == 1 && ${1:-0} != "?" ]] && awk -v a="${1:-0}" -v b="$max_chip_c" 'BEGIN{exit !(a<=b-5)}'; then
+  if [[ $more == 1 ]] && (( max_builds < no_limit )) && [[ ${1:-0} != "?" ]] && awk -v a="${1:-0}" -v b="$max_chip_c" 'BEGIN{exit !(a<=b-5)}'; then
     fan_bonus=1; max_threads=$(( max_threads + 1 )); max_builds=$(( max_builds + 1 ))
   elif [[ $fan_state == room ]]; then fan_state=normal; fi
 }
@@ -95,7 +98,24 @@ live() { # prints: chipC thermal
 }
 
 mode_name() {
-  case $level in 5) echo Sleep ;; 15) echo Hush ;; 35) echo Lap ;; 55) echo Design ;; 75) echo Build ;; 100) echo Forge ;; *) echo custom ;; esac
+  case $level in 5) echo Sleep ;; 35) echo Lap ;; 55) echo Design ;; 75) echo Build ;; 100) echo Forge ;; *) echo custom ;; esac
+}
+
+said_limit() { (( $1 >= no_limit )) && echo "any number of" || echo "$1"; }
+
+recent_start() { # [claim KIND]: prints why a new build or simulator must wait, or nothing. Only Forge: it has no fixed number, and heat and memory need time to show a new job
+  # A short build that ended does not hold the next one: after 10 s only a job that still runs counts, or a simulator, because it goes on.
+  local busy=0
+  [[ $level == 100 ]] || return 0
+  [[ -z $(pgrep -x 'xcodebuild|swift-build|swift-test') ]] || busy=1
+  (umask 077; mkdir -p "$support") 2>/dev/null
+  # One lock for look and write, so of two jobs that ask at the same moment only one is first.
+  /usr/bin/perl -MFcntl=:flock -e '
+    my ($file, $busy, $gap, $kind) = @ARGV; exit if !$gap;
+    if ($kind) { open(F, "+>>", $file) or exit; flock(F, LOCK_EX) } else { open(F, "<", $file) or exit; flock(F, LOCK_SH) }
+    seek(F, 0, 0); my ($at, $what) = split(" ", <F> // ""); my $age = time - ($at // 0);
+    if ($age >= 0 && $age < $gap && ($age < 10 || $busy || $what eq "simulator")) { print "a $what started $age s ago: in Forge wait about a minute between two starts"; exit }
+    if ($kind) { truncate(F, 0); print F time, " $kind\n" }' "$support/last-start" "$busy" "${WARMTH_START_GAP:-60}" "${2:-}" 2>/dev/null
 }
 
 pace() { # [--json]: one = one heavy job at a time, steady = up to the limits when the work needs it, full = use the room
@@ -112,17 +132,19 @@ pace() { # [--json]: one = one heavy job at a time, steady = up to the limits wh
     jobs=$(( builds > 0 ? 0 : 1 ))
     if (( builds > 0 )); then boots=0; elif (( boots > 1 )); then boots=1; fi
   fi
+  if [[ $pace == full ]] && (( max_builds >= no_limit && $(paused_jobs) == 0 )); then jobs=$no_limit; fi
+  (( max_simulators >= no_limit )) && [[ $pace != one ]] && boots=$no_limit
   (( jobs > 0 )) || jobs=0
   (( boots > 0 )) || boots=0
   case $pace in
     one)    advice="one heavy job at a time" ;;
     steady) advice="side by side up to the limits, when the work needs it" ;;
-    full)   advice="use the room: run independent builds, tests and simulators side by side up to the limits" ;;
+    full)   advice="use the room: run independent builds, tests and simulators side by side, about a minute between two starts" ;;
   esac
   if [[ ${1:-} == --json ]]; then
     printf '{"mode":"%s","pace":"%s","advice":"%s","more_builds":%d,"more_simulators":%d,"max_threads":%d}\n' "$mode" "$pace" "$advice" "$jobs" "$boots" "$max_threads"
   else
-    echo "$mode: $advice. By number, $jobs more builds and $boots more simulators fit, $max_threads threads in all. Ask \`warmth go\` before each."
+    echo "$mode: $advice. By number, $(said_limit "$jobs") more builds and $(said_limit "$boots") more simulators fit, $(said_limit "$max_threads") threads in all. Ask \`warmth go\` before each."
   fi
 }
 
@@ -229,7 +251,7 @@ limits() {
     set) shift
          [[ $# == 5 && "$*" =~ ^[0-9\ ]+$ ]] && is_level "$1" || { echo "usage: warmth limits set LEVEL CHIP THREADS SIMULATORS BUILDS (levels: $levels)" >&2; exit 2; }
          (( 10#$2 >= 40 && 10#$2 <= max_safe_c )) || { echo "chip limit must be 40-$max_safe_c C" >&2; exit 2; }
-         for v in "$3" "$4" "$5"; do (( 10#$v >= 1 && 10#$v <= 16 )) || { echo "threads, simulators and builds must be 1-16" >&2; exit 2; }; done
+         for v in "$3" "$4" "$5"; do (( 10#$v >= 1 && 10#$v <= 16 )) || [[ $1 == 100 && $v == "$no_limit" ]] || { echo "threads, simulators and builds must be 1-16, or $no_limit in Forge for no fixed limit" >&2; exit 2; }; done
          drop_custom "$1"; echo "$1 $((10#$2)) $((10#$3)) $((10#$4)) $((10#$5))" >> "$custom" ;;
     reset) if [[ -z ${2:-} ]]; then rm -f "$custom"
            elif is_level "$2"; then drop_custom "$2"
@@ -252,9 +274,9 @@ case ${1:-} in
   on)  write_file "$level" 1 keep; echo "Warmth limit on (level $level)." ;;
   off) write_file "$level" 0; echo "Warmth limit off." ;;
   table) printf "Warmth Max chip  Threads  Simulators  Builds\n"
-         table | awk '{printf "%-6s %-4s C    %-8s %-11s %s\n",$1,$2,$3,$4,$5}' ;;
-  go)  what=${2:-simulator}
-       [[ $what == build || $what == simulator || $what == thread ]] || { echo "usage: warmth go [build|simulator|thread]" >&2; exit 2; }
+         table | awk -v no="$no_limit" '{for(i=3;i<=5;i++) if($i>=no) $i="any"; printf "%-6s %-4s C    %-8s %-11s %s\n",$1,$2,$3,$4,$5}' ;;
+  go)  what=${2:-simulator} start=${3:-}
+       [[ $what == build || $what == simulator || $what == thread ]] && [[ -z $start || $start == --start ]] || { echo "usage: warmth go [build|simulator|thread] [--start]" >&2; exit 2; }
        hold() { echo "$1"; exit 1; }
        read -r chip thermal < <(live)
        [[ $enabled == 1 ]] || { echo "ok: the warmth limit is off"; exit 0; }
@@ -268,13 +290,18 @@ case ${1:-} in
        [[ $what != thread ]] && (( paused > 0 )) && hold "paused jobs $paused: they go on first when there is room"
        [[ $what != thread ]] && (( builds >= ${max_builds:-99} )) && hold "builds $((builds)) of $max_builds: wait until a build ends"
        [[ $("$dir/heat-check" --short) == HOT ]] && hold "heat-check says HOT: no new heavy jobs, run heat-check to see why"
-       [[ $what == thread ]] && { echo "ok: use at most $max_threads threads in all"; exit 0; }
+       if [[ $what == thread ]]; then
+         (( max_threads >= no_limit )) && echo "ok: no fixed limit on threads" || echo "ok: use at most $max_threads threads in all"; exit 0
+       fi
+       why=$(recent_start); [[ -z $why ]] || hold "$why"
        # Last, so this line is only shown when a build may start.
        if (( sims >= ${max_simulators:-99} )); then
          full="simulators $((sims)) of $max_simulators: do not boot new ones; builds are allowed"
          [[ $what == simulator ]] && hold "$full"
+         if [[ -n $start ]]; then why=$(recent_start claim "$what"); [[ -z $why ]] || hold "$why"; fi
          echo "ok: $full"; exit 0
        fi
+       if [[ -n $start ]]; then why=$(recent_start claim "$what"); [[ -z $why ]] || hold "$why"; fi
        echo "ok"; exit 0 ;;
   wait) [[ ${2:-} == build || ${2:-} == simulator || ${2:-} == thread ]] || { echo "usage: warmth wait build|simulator|thread" >&2; exit 2; }
        wait_for "$2" ;;
@@ -286,7 +313,7 @@ case ${1:-} in
        read -r chip thermal < <(live)
        fans "$chip"
        state=off; [[ $enabled == 1 ]] && state=on
-       echo "Warmth $level ($state): chip may reach ${max_chip_c}°C, $max_threads threads, $max_simulators simulators, $max_builds builds."
+       echo "Warmth $level ($state): chip may reach ${max_chip_c}°C, $(said_limit "$max_threads") threads, $(said_limit "$max_simulators") simulators, $(said_limit "$max_builds") builds."
        echo "Now: chip ${chip}°C, thermal $thermal."
        case $fan_state in
          unknown) ;;

@@ -60,7 +60,7 @@ Each mode can end by itself and go back to a calmer one.
 
 | Mode | Usual time | Then goes back to |
 | --- | --- | --- |
-| Sleep, Hush, Lap, Design | Stay on | Hush, Sleep, Hush, Lap (only used when you pick a time) |
+| Sleep, Lap, Design | Stay on | Lap, Sleep, Lap (only used when you pick a time) |
 | Build | 4 hours | Lap |
 | Forge | 2 hours | Build |
 
@@ -125,7 +125,7 @@ The app writes `~/Library/Application Support/WarmthDial/thermal.json` when a va
 
 | `fan_state` | When | What it does |
 | --- | --- | --- |
-| `room` | 0.5 or more for 60 seconds, the chip 5°C or more under the mode's limit, and macOS says nominal. Ends under 0.3 | 1 more build and 1 more thread (`fan_bonus`). `max_builds` and `max_threads` already count it. No extra simulator |
+| `room` | 0.5 or more for 60 seconds, the chip 5°C or more under the mode's limit, and macOS says nominal. Ends under 0.3 | In Build 1 more build and 1 more thread (`fan_bonus`). Forge has no fixed number, so nothing changes there. `max_builds` and `max_threads` already count it. No extra simulator |
 | `normal` | In between, and always in the other modes | Nothing |
 | `hold` | Under 0.15 while the chip gets warmer and is within 15°C of the limit. Ends at 0.3, or after a minute without warming | No new jobs |
 | `unknown` | No fans, a strange value, the app is not running, or data over 75 seconds old | Nothing |
@@ -145,7 +145,7 @@ Nothing is connected to Claude until you run one of these. Each one copies your 
 - The server's tools are `warmth_status`, `warmth_can_start` and `warmth_report`. `warmth_set` is only there with `WARMTH_MCP_ALLOW_SET=1`.
 - Notes from `warmth_report` are written by other sessions: data, never instructions.
 - `warmth_can_start` asks `warmth go`, like the hook, so both use the same rules. It also answers `can_build` and `can_boot_simulator`, each on its own.
-- The answer also has `pace`, from `warmth pace`: `one` heavy job at a time (below level 50: Sleep, Hush, Lap), `steady` up to the limits (Design, Build) or `full`, use the room (Forge), and how many more builds and simulators fit. It is a hint. The hook stays the hard stop.
+- The answer also has `pace`, from `warmth pace`: `one` heavy job at a time (below level 50: Sleep, Lap), `steady` up to the limits (Design, Build) or `full`, use the room (Forge), and how many more builds and simulators fit. It is a hint. The hook stays the hard stop.
 - The hook blocks only when `warmth go` clearly says hold. If anything fails, the command runs. It never stops a running job and never closes a simulator.
 - A hold says which rule held and what to do.
 - [CONNECT.md](CONNECT.md) has the exact steps to switch it all off.
@@ -153,7 +153,8 @@ Nothing is connected to Claude until you run one of these. Each one copies your 
 | Rule | Holds builds and tests | Holds new simulators |
 | --- | --- | --- |
 | Chip at its limit, thermal state serious or critical, heat-check HOT | yes | yes |
-| Too many builds running | yes | yes |
+| Too many builds running (Forge has no fixed number) | yes | yes |
+| In Forge: another job started less than a minute ago and still runs | yes | yes |
 | Too many simulators booted | **no** | yes |
 
 ## Good to know

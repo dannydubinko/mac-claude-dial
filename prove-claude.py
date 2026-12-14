@@ -2,7 +2,7 @@
 """Proof that every Claude part on this Mac follows the same Warmth rules. Usage: ./prove-claude.py   (about 20 s)
 
 It asks `warmth go`, the installed gate, and the server as Claude Code and Claude Desktop start it, then compares the answers.
-Part 1 uses the Mac as it is now. Parts 2 to 4 use made-up readings, modes and fans in a temporary folder, to show the holds and the pace without heating the Mac.
+Part 1 uses the Mac as it is now. Parts 2 to 5 use made-up readings, modes and fans in a temporary folder, to show the holds and the pace without heating the Mac.
 It starts no build and no simulator, and changes no setting. Exit 0 = all the same, 1 = something is not right.
 """
 import json
@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 DIR = os.path.dirname(os.path.realpath(__file__))
@@ -107,9 +108,10 @@ def old_servers():
 
 def now(servers):
     print("\n1. The Mac as it is now")
+    env = dict(os.environ, WARMTH_START_GAP="0")   # the question must not count as the start of a job
     for attempt in range(2):   # the Mac can change between two questions, so a difference gets one more try
-        said = {"warmth go": ask_script(DIR + "/warmth"), "Gate (Claude Code)": ask_gate()}
-        said.update({"Server in " + n: ask_server(a) for n, a in servers.items()})
+        said = {"warmth go": ask_script(DIR + "/warmth", env), "Gate (Claude Code)": ask_gate(env)}
+        said.update({"Server in " + n: ask_server(a, env) for n, a in servers.items()})
         if len(set(said.values())) == 1:
             break
     for name, answer in said.items():
@@ -121,7 +123,7 @@ PGREP = '#!/bin/bash\ncase "$*" in *launchd_sim*) n=$SIMS;; *xcodebuild*) n=$BUI
 MEMORY = '#!/bin/bash\necho "System-wide memory free percentage: $FREE%"\n'
 SYSCTL = '#!/bin/bash\ncase "$2" in hw.ncpu) echo 10;; vm.loadavg) echo "{ $LOAD 1 1 }";; vm.swapusage) echo "used = $SWAP.00M";; esac\n'
 LEVEL = "level=75\nenabled=1\nmax_chip_c=78\nmax_threads=4\nmax_simulators=3\nmax_builds=2\n"
-COOL = {"CHIP": "50", "THERMAL": "nominal", "SIMS": "0", "BUILDS": "0", "FREE": "60", "LOAD": "2", "SWAP": "0"}
+COOL = {"CHIP": "50", "THERMAL": "nominal", "SIMS": "0", "BUILDS": "0", "FREE": "60", "LOAD": "2", "SWAP": "0", "WARMTH_START_GAP": "0"}
 CASES = [("cool and quiet", {}, (True, True)), ("chip at its limit", {"CHIP": "78"}, (False, False)), ("macOS says serious", {"THERMAL": "serious"}, (False, False)),
          ("too many builds", {"BUILDS": "2"}, (False, False)), ("too many simulators", {"SIMS": "3"}, (True, False)),
          ("memory almost full", {"FREE": "5"}, (False, False)), ("high load and swap", {"LOAD": "20", "SWAP": "8000"}, (False, False))]
@@ -129,23 +131,29 @@ CASES = [("cool and quiet", {}, (True, True)), ("chip at its limit", {"CHIP": "7
 
 # What the app writes about the fans, its age in seconds, level, reading, right answers for a build and a simulator, and right numbers (pace, more builds)
 ROOM, HOLD = {"fan_headroom": 0.9, "fan_state": "room", "fan_bonus": 1}, {"fan_headroom": 0.05, "fan_state": "hold", "fan_bonus": 0}
-FANS = [("Forge, room, 3 builds run", ROOM, 5, 100, {"BUILDS": "3"}, (True, True), ("full", 1)), ("Forge, room, 4 builds run", ROOM, 5, 100, {"BUILDS": "4"}, (False, False), ("full", 0)),
-        ("Build, room, 2 builds run", ROOM, 5, 75, {"BUILDS": "2"}, (True, True), ("steady", 1)), ("Forge, old fan data", ROOM, 90, 100, {"BUILDS": "3"}, (False, False), ("full", 0)),
+FANS = [("Forge, 9 builds run", ROOM, 5, 100, {"BUILDS": "9"}, (True, True), ("full", 99)), ("Build, room, 3 builds run", ROOM, 5, 75, {"BUILDS": "3"}, (False, False), ("steady", 0)),
+        ("Build, room, 2 builds run", ROOM, 5, 75, {"BUILDS": "2"}, (True, True), ("steady", 1)), ("Build, old fan data", ROOM, 90, 75, {"BUILDS": "2"}, (False, False), ("steady", 0)),
         ("Design, fans change nothing", ROOM, 5, 55, {"BUILDS": "1"}, (False, False), ("steady", 0)), ("Forge, room, chip at limit", ROOM, 5, 100, {"CHIP": "90"}, (False, False), ("full", 0)),
-        ("Forge, room, chip 4 C under", ROOM, 5, 100, {"CHIP": "86", "BUILDS": "3"}, (False, False), ("full", 0)), ("Forge, room, macOS serious", ROOM, 5, 100, {"THERMAL": "serious"}, (False, False), ("full", 0)),
+        ("Build, room, chip 4 C under", ROOM, 5, 75, {"CHIP": "74", "BUILDS": "2"}, (False, False), ("steady", 0)), ("Forge, room, macOS serious", ROOM, 5, 100, {"THERMAL": "serious"}, (False, False), ("full", 0)),
         ("Forge, fans say hold", HOLD, 5, 100, {"CHIP": "80"}, (False, False), ("full", 0)), ("Design, fans say hold", HOLD, 5, 55, {}, (True, True), ("steady", 1)),
-        ("Forge, hold but old", HOLD, 90, 100, {"CHIP": "80"}, (True, True), ("full", 3)), ("Forge, broken fan data", {"fan_state": "room", "fan_bonus": 9, "fan_headroom": "x"}, 5, 100, {"BUILDS": "3"}, (False, False), ("full", 0)),
-        ("Forge, room, 4 simulators", ROOM, 5, 100, {"SIMS": "4"}, (True, False), ("full", 4))]
-LIMITS = {55: (68, 3, 2, 1), 75: (78, 4, 3, 2), 100: (90, 5, 4, 3)}
+        ("Forge, hold but old", HOLD, 90, 100, {"CHIP": "80"}, (True, True), ("full", 99)), ("Build, broken fan data", {"fan_state": "room", "fan_bonus": 9, "fan_headroom": "x"}, 5, 75, {"BUILDS": "2"}, (False, False), ("steady", 0)),
+        ("Build, room, 3 simulators", ROOM, 5, 75, {"SIMS": "3"}, (True, False), ("steady", 3))]
+LIMITS = {55: (68, 3, 2, 1), 75: (78, 4, 3, 2), 100: (90, 99, 99, 99)}
 
 
 # level, its limits (chip threads simulators builds), reading, right answer (pace, more builds, more simulators)
-PACES = [("Sleep, quiet", 5, (43, 1, 1, 1), {"CHIP": "40"}, ("one", 1, 1)), ("Hush, quiet", 15, (48, 1, 1, 1), {"CHIP": "40"}, ("one", 1, 1)),
+PACES = [("Sleep, quiet", 5, (43, 1, 1, 1), {"CHIP": "40"}, ("one", 1, 1)),
          ("Lap, quiet", 35, (58, 2, 1, 1), {}, ("one", 1, 1)), ("Lap, own limit of 3 builds", 35, (58, 2, 3, 3), {}, ("one", 1, 1)),
          ("Lap, one build runs", 35, (58, 2, 3, 3), {"BUILDS": "1"}, ("one", 0, 0)), ("Design, quiet", 55, (68, 3, 2, 1), {}, ("steady", 1, 2)),
-         ("Build, one build runs", 75, (78, 4, 3, 2), {"BUILDS": "1"}, ("steady", 1, 3)), ("Forge, quiet", 100, (90, 5, 4, 3), {}, ("full", 3, 4)),
-         ("Forge, 2 builds, 4 sims", 100, (90, 5, 4, 3), {"BUILDS": "2", "SIMS": "4"}, ("full", 1, 0)),
-         ("Forge, but too hot", 100, (90, 5, 4, 3), {"CHIP": "90"}, ("full", 0, 0))]
+         ("Build, one build runs", 75, (78, 4, 3, 2), {"BUILDS": "1"}, ("steady", 1, 3)), ("Forge, quiet", 100, (90, 99, 99, 99), {}, ("full", 99, 99)),
+         ("Forge, 9 builds, 9 sims", 100, (90, 99, 99, 99), {"BUILDS": "9", "SIMS": "9"}, ("full", 99, 99)),
+         ("Forge, memory almost full", 100, (90, 99, 99, 99), {"FREE": "5"}, ("full", 0, 0)), ("Forge, own limit of 3 builds", 100, (90, 5, 4, 3), {"BUILDS": "2"}, ("full", 1, 4)),
+         ("Forge, but too hot", 100, (90, 99, 99, 99), {"CHIP": "90"}, ("full", 0, 0))]
+
+# level, seconds since the last start, its kind, builds that run, may the next one start
+STARTS = [("Forge, a build 30 s ago, it runs", 100, 30, "build", "1", False), ("Forge, a build 30 s ago, it ended", 100, 30, "build", "0", True),
+          ("Forge, a build 3 s ago", 100, 3, "build", "0", False), ("Forge, a simulator 30 s ago", 100, 30, "simulator", "0", False),
+          ("Forge, a build 61 s ago, it runs", 100, 61, "build", "1", True), ("Build, a build 3 s ago", 75, 3, "build", "1", True)]
 
 
 def made_up():
@@ -182,6 +190,26 @@ def made_up():
             said, n = (ask_script(t + "/warmth", env), ask_gate(env), ask_server(server, env)), (server_pace(server, env) or (None, None))[:2]
             ok = set(said) == {right} and n == count
             line(ok, "%-28s %s" % (name, "%s, %d more builds" % (words(right), count[1]) if ok else "must be: %s %s. Script: %s. Gate: %s. Server: %s %s" % ((words(right), count) + tuple(map(words, said)) + (n,))))
+
+        print("\n5. Forge has no fixed number: does a second start wait about a minute?")
+        os.remove(support + "/thermal.json")
+        begin, note = [[GATE], json.dumps({"tool_input": {"command": "xcodebuild build -scheme Proof"}})], support + "/last-start"
+        for name, level, ago, kind, builds, right in STARTS:
+            with open(os.path.join(t, ".nook-warmth-level"), "w", encoding="utf-8") as f:
+                f.write("level=%d\nenabled=1\nmax_chip_c=%d\nmax_threads=%d\nmax_simulators=%d\nmax_builds=%d\n" % ((level,) + LIMITS[level]))
+            with open(note, "w", encoding="utf-8") as f:
+                f.write("%d %s\n" % (time.time() - ago, kind))
+            env = {**COOL, "HOME": t, "PATH": t + ":/usr/bin:/bin:/usr/sbin:/sbin", "WARMTH_BIN": t + "/warmth", "BUILDS": builds, "WARMTH_START_GAP": "60"}
+            said = ask_script(t + "/warmth", env)[0], run(begin[0], env, begin[1]).returncode != 2
+            line(said == (right, right), "%-36s %s" % (name, "yes" if right else "HOLD") if said == (right, right) else "%s must be %s. Script and gate: %s" % (name, right, said))
+        os.remove(note)
+        env["BUILDS"] = "0"
+        for level, right in ((100, 1), (75, 5)):
+            with open(os.path.join(t, ".nook-warmth-level"), "w", encoding="utf-8") as f:
+                f.write("level=%d\nenabled=1\nmax_chip_c=%d\nmax_threads=%d\nmax_simulators=%d\nmax_builds=%d\n" % ((level,) + LIMITS[level]))
+            with ThreadPoolExecutor(5) as pool:
+                yes = sum(r.returncode == 0 for r in pool.map(lambda _: run(begin[0], env, begin[1]), range(5)))
+            line(yes == right, "%s, 5 builds ask at the same moment: %d may start" % ("Forge" if level == 100 else "Build", yes))
 
 
 if __name__ == "__main__":

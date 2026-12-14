@@ -60,9 +60,9 @@ A backup also undoes everything else that changed in that file since then, so th
 
 | Mode | Pace | What Claude does |
 | --- | --- | --- |
-| Sleep, Hush, Lap | `one` | One heavy job at a time |
+| Sleep, Lap | `one` | One heavy job at a time |
 | Design, Build | `steady` | Jobs side by side when the work needs it, up to the limits of the mode |
-| Forge | `full` | Uses the room: independent builds, tests and simulators side by side, up to the limits |
+| Forge | `full` | Uses the room: independent builds, tests and simulators side by side, with about a minute between two starts |
 
 Claude may ask you for Forge or a higher mode and say why. It never turns the dial itself. The pace is a hint from `warmth pace`; the gate does not check it. The gate stays the hard stop for the limits.
 

@@ -3,6 +3,7 @@
 # It looks for xcodebuild, swift build, swift test, xcrun simctl boot and fastlane, then asks `warmth go build`.
 # Too many simulators holds only what boots a new one (`warmth go simulator`): simctl boot, and xcodebuild test
 # with a simulator in -destination that is not booted. When the gate cannot tell, the command counts as a build.
+# --start: a yes counts as the start of the job. In Forge the next one waits about a minute.
 # Exit 2 = blocked, with advice for Claude. Every error lets the command run: a broken gate must not stop work.
 # It only advises Claude. It is not a security check, and a hidden command can pass it.
 # Switch on or off: ./connect-claude.sh --hook on | off
@@ -60,7 +61,7 @@ if grep -qE 'simctl[[:space:]]+boot([[:space:])]|$)' <<< "$hits"; then kind=simu
 # At most 8 s, then let it run. macOS has no `timeout`, perl's alarm does the same. A file, because a pipe would wait for a child that hangs.
 said=$(mktemp -t warmth-gate) || exit 0
 trap 'rm -f "$said"' EXIT
-/usr/bin/perl -e 'alarm 8; exec @ARGV' "$warmth" go "$kind" >"$said" 2>/dev/null
+/usr/bin/perl -e 'alarm 8; exec @ARGV' "$warmth" go "$kind" --start >"$said" 2>/dev/null
 if [[ $? != 1 ]]; then   # only a clear "hold" blocks
   [[ $kind != simulator ]] || (umask 077; note_boots "$by") 2>/dev/null
   exit 0
@@ -73,6 +74,6 @@ if [[ $rule == simulators* ]]; then
   exit 2
 fi
 # Say why, so Claude knows if waiting helps. Without an answer the message is the same, only without numbers.
-why=$(/usr/bin/perl -e 'alarm 1; exec @ARGV' "$warmth" status --json 2>/dev/null | /usr/bin/jq -r '"chip \(.chip_temp_c) of \(.chip_limit_c) C, \(.simulators_booted) simulators (limit \(.max_simulators)), \(.xcodebuild_running) builds (limit \(.max_builds))"' 2>/dev/null)
+why=$(/usr/bin/perl -e 'alarm 1; exec @ARGV' "$warmth" status --json 2>/dev/null | /usr/bin/jq -r '"chip \(.chip_temp_c) of \(.chip_limit_c) C, \(.simulators_booted) simulators (\(.max_simulators | if . >= 99 then "no fixed limit" else "limit \(.)" end)), \(.xcodebuild_running) builds (\(.max_builds | if . >= 99 then "no fixed limit" else "limit \(.)" end))"' 2>/dev/null)
 echo "Warmth: hold. ${rule:-No new heavy job now}${why:+ ($why)}. Do not poll. Queue it: $queue. Do light work until then. Do not go around this hold; if it lasts, tell the user." >&2
 exit 2

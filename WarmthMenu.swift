@@ -12,18 +12,17 @@ let maxSinceFile = home + "/.nook-warmth-max-since"   // only older builds wrote
 struct Mode { let name: String; let value: Int; let tip: String }
 let modes: [Mode] = [
     Mode(name: "Sleep", value: 5, tip: "The coolest level, good for the night. One light job. Your screen and Mac stay as they are."),
-    Mode(name: "Hush", value: 15, tip: "Almost silent and cool. One job at a time. Fine all day."),
     Mode(name: "Lap", value: 35, tip: "Case stays comfortable on your legs."),
     Mode(name: "Design", value: 55, tip: "Steady work. Fine all day, fans mostly quiet."),
     Mode(name: "Build", value: 75, tip: "Good speed for a full work day. Fine for 8 hours at a desk. Fans audible."),
-    Mode(name: "Forge", value: 100, tip: "Fastest builds and tests: several jobs at once, no waiting. Fans loud, case hot. Rest at Build for 30 minutes after it. Never on your lap. Long daily use wears the battery faster.")
+    Mode(name: "Forge", value: 100, tip: "Fastest builds and tests: as many jobs at once as heat and memory allow. Fans loud, case hot. Rest at Build for 30 minutes after it. Never on your lap. Long daily use wears the battery faster.")
 ]
 func modeName(_ level: Int) -> String { modes.first { $0.value == level }?.name ?? "Level \(level)" }
 
 // ---- Mode duration: how long a mode stays on, and the mode after it. 0 seconds means it stays on. ----
 let durations = [1800, 3600, 7200, 14400, 28800, 43200, 86400, 0]
 func durationName(_ s: Int) -> String { s == 0 ? "Stay on" : s < 3600 ? (s < 120 ? "1 min" : "\(s / 60) min") : plural(s / 3600, "hour") }
-let defaultDuration = [75: 14400, 100: 7200], defaultGoBack = [5: 15, 15: 5, 35: 15, 55: 35, 75: 35, 100: 75]
+let defaultDuration = [75: 14400, 100: 7200], defaultGoBack = [5: 35, 35: 5, 55: 35, 75: 35, 100: 75]
 // Your own choices are saved as "duration75" and "goBack75". Forge is never a mode to go back to: it must not start unattended.
 func duration(_ level: Int) -> Int { (prefs.object(forKey: "duration\(level)") as? Int).flatMap { durations.contains($0) ? $0 : nil } ?? defaultDuration[level] ?? 0 }
 func goBack(_ level: Int, _ saved: Int? = nil) -> Int {
@@ -44,7 +43,7 @@ struct ModeTimer: Equatable {
 func tip(_ m: Mode, _ l: Limits?) -> String {
     var t = m.tip
     if duration(m.value) > 0 { t += " Goes back to \(modeName(goBack(m.value))) by itself after \(durationName(duration(m.value)))." }
-    if let l { t += " Chip up to \(l.chip)°C, \(plural(l.threads, "thread")), \(plural(l.sims, "simulator")), \(plural(l.builds, "build"))." }
+    if let l { t += " Chip up to \(l.chip)°C, \(l.words().joined(separator: ", "))." }
     return t
 }
 
@@ -197,7 +196,14 @@ func readState(_ v: [String: Int] = readValues()) -> (level: Int, on: Bool, chip
     return (v["level"] ?? 50, (v["enabled"] ?? 0) == 1, v["max_chip_c"] ?? 65, v["max_simulators"] ?? 2, v["max_builds"] ?? 1, v["max_threads"] ?? 3)
 }
 
-struct Limits: Equatable { var chip = 0, threads = 1, sims = 1, builds = 1 }
+let noLimit = 99   // in Forge: no fixed number, as in the `warmth` script
+struct Limits: Equatable {
+    var chip = 0, threads = 1, sims = 1, builds = 1
+    func words() -> [String] {
+        if min(threads, sims, builds) >= noLimit { return ["no fixed job limit"] }
+        return [(threads, "thread"), (sims, "simulator"), (builds, "build")].map { $0 >= noLimit ? "any \($1)s" : plural($0, $1) }
+    }
+}
 func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
 // The `warmth` script owns every limit. The app only asks it, and asks it to change one.
 func readLimits() -> [Int: Limits] {
@@ -559,7 +565,7 @@ final class Engine {
     let record = FanRecord()
     private var simsNow = 0   // only used on the queue
     var fans = FanRules(), fan: Fans?   // use both with the lock held
-    var fanBonus: Int { lock.lock(); defer { lock.unlock() }; return readState().on && readState().level == fans.level ? fans.bonus : 0 }
+    var fanBonus: Int { lock.lock(); defer { lock.unlock() }; let s = readState(); return s.on && s.level == fans.level && s.builds < noLimit ? fans.bonus : 0 }
     var lastSwitch: [String: Any]?   // the last time a mode's time ended
     func switched(_ from: Int, _ to: Int) {
         lock.lock(); defer { lock.unlock() }
@@ -572,7 +578,7 @@ final class Engine {
         if !last { simsNow = heavy.count - builds }
         lock.lock(); defer { lock.unlock() }
         if closing && !last { return builds }
-        let known = !last && fan != nil, more = known && s.on && s.level == fans.level ? fans.bonus : 0   // the file has the limits that count now, with the extra room
+        let known = !last && fan != nil, more = known && s.on && s.level == fans.level && s.builds < noLimit ? fans.bonus : 0   // the file has the limits that count now, with the extra room
         var status: [String: Any] = [
             "schema": 1, "max_age_s": maxAge,
             "enabled": s.on, "level": s.level, "mode": modes.first { $0.value == s.level }?.name ?? "custom",
@@ -701,7 +707,7 @@ final class Engine {
             else if up.contains(where: isClaude) { next.append(Job(root: p)) }
         }
         next.sort { ($0.root.startS, $0.root.startUS) < ($1.root.startS, $1.root.startUS) }
-        // Sleep, Hush and Lap mean one heavy job, also with a higher limit of your own. The same rule as `warmth pace`.
+        // Sleep and Lap mean one heavy job, also with a higher limit of your own. The same rule as `warmth pace`.
         let cap = s.level < 50 ? 1 : s.builds
         // The extra build that the fans gave may end, but then a running job is not paused for it. It stays allowed until it is gone, or the dial moves.
         if fans.bonus > 0 { fanExtra = fans.bonus } else if tops.count <= cap || s.level != fanLevel || !s.on { fanExtra = 0 }
@@ -982,7 +988,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         _ = add("Now: chip \(chip)°C, thermal \(thermal)", nil)
-        _ = add("Allowed: \(plural(s.threads + more, "thread")), \(plural(s.sims, "simulator")), \(plural(s.builds + more, "build"))", nil)
+        _ = add("Allowed: \(Limits(threads: s.threads + more, sims: s.sims, builds: s.builds + more).words().joined(separator: ", "))", nil)
         if prefs.bool(forKey: "followDial") { _ = add("Claude: \(engine.following)", nil) }
         menu.addItem(.separator())
         let icons = NSMenu()
@@ -1298,9 +1304,10 @@ struct LimitsView: View {
     @State private var asking = false
     @State private var saved = 0   // counts changes, so the time menus show the new choice
     func bind(_ n: Int) -> Binding<Limits> { Binding(get: { draft[n] ?? Limits(chip: 40) }, set: { draft[n] = $0 }) }
-    func count(_ what: String, _ mode: String, _ v: Binding<Int>) -> some View {
-        Stepper(value: v, in: 1...16) { Text("\(v.wrappedValue)").monospacedDigit().frame(width: 20, alignment: .trailing) }
-            .accessibilityLabel("\(mode), \(what)").accessibilityValue("\(v.wrappedValue)")
+    @ViewBuilder func count(_ what: String, _ mode: String, _ v: Binding<Int>) -> some View {
+        if v.wrappedValue >= noLimit { Text("No limit").foregroundStyle(.secondary).accessibilityLabel("\(mode), \(what), no fixed limit") }
+        else { Stepper(value: v, in: 1...16) { Text("\(v.wrappedValue)").monospacedDigit().frame(width: 20, alignment: .trailing) }
+            .accessibilityLabel("\(mode), \(what)").accessibilityValue("\(v.wrappedValue)") }
     }
     func stays(_ m: Mode) -> some View {
         Picker("\(m.name), stay in this mode for", selection: Binding(get: { _ = saved; return duration(m.value) }, set: { prefs.set($0, forKey: "duration\(m.value)"); saved += 1 })) {
@@ -1349,7 +1356,7 @@ struct LimitsView: View {
         .alert("Reset all level limits?", isPresented: $asking) {
             Button("Reset", role: .destructive) { app.resetLimits(); draft = dial.limits; saved += 1 }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("Your own numbers and times for all six levels are removed.") }
+        } message: { Text("Your own numbers and times for all five levels are removed.") }
     }
 }
 
@@ -1551,8 +1558,8 @@ struct DialView: View {
                 }.font(.system(size: 14, design: .rounded))
                 if detail == 0 {
                     HStack(spacing: 6) {
-                        ForEach([plural(dial.now.threads, "thread"), plural(dial.now.sims, "simulator"), plural(dial.now.builds, "build")], id: \.self) {
-                            Text($0).font(.system(size: 12, weight: .semibold)).frame(maxWidth: .infinity, minHeight: 30).background(.primary.opacity(0.1), in: .rect(cornerRadius: 11))
+                        ForEach(dial.now.words(), id: \.self) {
+                            Text($0.prefix(1).uppercased() + $0.dropFirst()).font(.system(size: 12, weight: .semibold)).frame(maxWidth: .infinity, minHeight: 30).background(.primary.opacity(0.1), in: .rect(cornerRadius: 11))
                         }
                     }.opacity(dial.on ? 1 : 0.4)
                 }
@@ -1673,7 +1680,7 @@ if CommandLine.arguments.contains("--test-plan") {
         ("no blocks, no next change", Week().nextChange(after: d(13, 12, 0), cal) == nil),
         ("summary: next block", w.summary(at: d(13, 12, 0), cal).hasPrefix("Sleep at")),
         ("summary: next week", w.summary(at: d(18, 18, 0), cal).hasPrefix("Sleep Sun")),
-        ("end at midnight", { var m = Week(); m.add(days: [7], start: 1320, end: 0, level: 15); return m.blocks.count == 1 && m.blocks[0].end == 1440 }())]
+        ("end at midnight", { var m = Week(); m.add(days: [7], start: 1320, end: 0, level: 5); return m.blocks.count == 1 && m.blocks[0].end == 1440 }())]
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
@@ -1687,8 +1694,10 @@ if CommandLine.arguments.contains("--test-timer") {
         ("time left", [0, 5340, 5400, 10800, 12000, 14399].map { t.left(d($0)) } == ["4 h left", "2 h 31 min left", "2 h 30 min left", "1 h left", "40 min left", "1 min left"]),
         ("progress", t.done(d(7200)) == 0.5 && t.done(d(-50)) == 0 && t.done(d(99_999)) == 1),
         ("names", durations.map(durationName) == ["30 min", "1 hour", "2 hours", "4 hours", "8 hours", "12 hours", "24 hours", "Stay on"]),
-        ("built-in times", modes.map { defaultDuration[$0.value] ?? 0 } == [0, 0, 0, 0, 14400, 7200]),
+        ("built-in times", modes.map { defaultDuration[$0.value] ?? 0 } == [0, 0, 0, 14400, 7200]),
         ("Forge goes back to Build, Build to Lap", defaultGoBack[100] == 75 && defaultGoBack[75] == 35),
+        ("every mode goes back to one that exists", modes.allSatisfy { m in modes.contains { $0.value == defaultGoBack[m.value] } }),
+        ("limits in words", Limits(threads: 4, sims: 1, builds: 2).words() == ["4 threads", "1 simulator", "2 builds"] && Limits(threads: 99, sims: 99, builds: 99).words() == ["no fixed job limit"] && Limits(threads: 99, sims: 4, builds: 99).words() == ["any threads", "4 simulators", "any builds"]),
         ("never back to Forge, itself or nothing", [100, 75, 0, 42].allSatisfy { ![100, 75, 0, 42].contains(goBack(75, $0)) })]
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
@@ -1801,7 +1810,7 @@ if CommandLine.arguments.contains("--test-fans") {
     check("less than 5 C under the limit: the room ends", b.go(10, 0.9, 86) == [.normal])
     _ = b.go(90, 0.9, 80)
     check("macOS says fair: the room ends", b.go(10, 0.9, 80, thermal: "fair") == [.normal])
-    for m in [5, 15, 35, 55, 80] { var c = Play(); check("level \(m): the fans change nothing", (c.go(300, 1, 40, level: m, limit: 68) + c.go(300, 0, 55, rise: 1, level: m, limit: 68)).allSatisfy { $0 == .normal }) }
+    for m in [5, 35, 55, 80] { var c = Play(); check("level \(m): the fans change nothing", (c.go(300, 1, 40, level: m, limit: 68) + c.go(300, 0, 55, rise: 1, level: m, limit: 68)).allSatisfy { $0 == .normal }) }
     var d = Play(); check("Build mode: room under 73 C", d.go(120, 0.9, 72, level: 75, limit: 78).last == .room)
     check("a new mode must earn its room again", d.go(50, 0.9, 72, level: 100, limit: 90).allSatisfy { $0 == .normal })
     var e = Play(); let hot = e.go(120, 0.05, 76, rise: 1)

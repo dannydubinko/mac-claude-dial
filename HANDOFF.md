@@ -10,14 +10,15 @@ A menu bar dial that sets how warm the Mac may run, from Sleep (5) to Forge (100
 
 | Part | State |
 | --- | --- |
-| Menu bar app | Pop-up with six modes (Sleep, Hush, Lap, Design, Build, Forge), settings, own limits per mode, weekly schedule |
+| Menu bar app | Pop-up with five modes (Sleep, Lap, Design, Build, Forge). Hush was removed on 14 December 2026, because it was too close to Lap, settings, own limits per mode, weekly schedule |
 | Mode durations | 30 min, 1, 2, 4, 8, 12, 24 hours or Stay on. Build: 4 hours, then Lap. Forge: 2 hours, then Build |
 | Pill | Three separate settings: pill colour, text and icon colour, opacity. Icons: Gauge, Ring (default), Bars, Dots |
 | `warmth` command | Level, limits, timer, and `go build` / `go simulator` / `go thread`: may a heavy job start, and if not, why |
 | `heat-check` | One report: temperature, load, memory, simulators, verdict OK / WARM / HOT |
 | Status file | `~/Library/Application Support/WarmthDial/thermal.json`, at least once a minute while the screen is awake |
+| Forge | No fixed number of threads, simulators and builds (99 in the files). Chip limit 90°C, thermal state, fans, memory and load still hold new jobs, and the gate leaves about a minute between two starts (`warmth go KIND --start`, `last-start` in the status folder). Other modes: Sleep 43, Lap 58, Design 68, Build 78°C |
 | Pace | `warmth pace`: one, steady or full, and how many more jobs fit. `warmth_can_start` gives it too |
-| Fans | Build and Forge: slow fans give 1 more build and thread, fans near their maximum with a chip that gets warmer hold new jobs. Read only, from the SMC. Rules: `FanRules` in `WarmthMenu.swift`; the `warmth` script reads the result from the status file. Measured on an M4 Pro: under load up to 75°C the fans stayed at their slowest, so the extra room is there most of the time |
+| Fans | Build: slow fans give 1 more build and thread. Build and Forge: fans near their maximum with a chip that gets warmer hold new jobs. Read only, from the SMC. Rules: `FanRules` in `WarmthMenu.swift`; the `warmth` script reads the result from the status file. Measured on an M4 Pro: under load up to 75°C the fans stayed at their slowest, so the extra room is there most of the time |
 | Fan record | `fans.csv` in the status folder, one line at each reading while a build runs or the fans work, at most 2 MB. Next step: after a few days of work, read it and propose better numbers for `FanRules`. The owner decides |
 | Claude server | `warmth_mcp.py`, local, over stdio, no network. `warmth_can_start` answers `can_build` and `can_boot_simulator` |
 | Build gate | Claude Code hook. Heat and too many builds hold builds. Too many simulators holds only new simulators |
@@ -92,7 +93,7 @@ A new app name is a bigger step: the saved settings belong to the name `WarmthMe
 - No dimming of the screen.
 - Local git only: no push. `origin` still points to the GitHub repository; the owner will delete that repository.
 - The mode on the dial sets the limits. There is no separate heat rule.
-- Claude follows the pace of the mode: Sleep, Hush and Lap one heavy job at a time, Design and Build up to the limits, Forge uses the room. Claude may ask for a higher mode, and the owner turns the dial.
+- Claude follows the pace of the mode: Sleep and Lap one heavy job at a time, Design and Build up to the limits, Forge uses the room. Claude may ask for a higher mode, and the owner turns the dial.
 - Claude never sets the mode, the level, the limits or the timer, never closes simulators it did not start, and never goes around a hold.
 - No personal data, emails or full home folder paths in the files.
 
