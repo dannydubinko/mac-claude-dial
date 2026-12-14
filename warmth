@@ -13,6 +13,10 @@
 #        warmth go             the strict question, the same as `go simulator`: may any heavy job start?
 #        warmth pace           how hard Claude may work in this mode, and how many more jobs fit by number (--json: the same as JSON)
 #                              It counts only. `warmth go` still decides about each job
+#        warmth wait KIND      wait until `warmth go KIND` says yes, then end with exit 0. Claude runs it in the background, so its end wakes Claude.
+#                              First come, first served. After about 2 hours without room: exit 3
+#        warmth jobs           which jobs of Claude are slowed or paused now, and which simulators Claude started
+#        warmth sims reduce N | restore N    for the app: shut down idle simulators that Claude started until N are left, or start one of them again
 #        warmth limits         list the six power levels: level chipC threads simulators builds custom(0/1)
 #        warmth limits set N C T S B    your own limits for one level (chip 40-90 C)
 #        warmth limits reset [N]        back to the defaults, for one level or for all
@@ -23,6 +27,7 @@ dir="$(cd "$(dirname "$0")" && pwd)"
 file="$HOME/.nook-warmth-level"
 custom="$HOME/.nook-warmth-limits"
 levels="5 15 35 55 75 100"
+support="$HOME/Library/Application Support/WarmthDial"
 max_safe_c=90
 
 # Warmth is 1-100. 100 = hottest safe level for productive work (chip 90 C, below throttling).
@@ -79,7 +84,8 @@ pace() { # [--json]: one = one heavy job at a time, steady = up to the limits wh
   mode=$(mode_name)
   sims=$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)
   builds=$(pgrep -x xcodebuild | wc -l)
-  jobs=$(( max_builds - builds )); boots=$(( max_simulators - sims ))
+  jobs=$(( max_builds - builds )); (( $(paused_jobs) == 0 )) || jobs=0   # paused ones go on first
+  boots=$(( max_simulators - sims ))
   if [[ $enabled != 1 ]]; then mode=off   # no mode is on: the saved numbers, and no push to fill them
   elif (( level < 50 )); then pace=one
   elif (( level >= 100 )); then pace=full; fi
@@ -117,6 +123,76 @@ json() { # the fields of the app's status file, from live sensors
   printf '{"schema":1,"timestamp":"%s","max_age_s":90,"enabled":%s,"level":%d,"mode":"%s","chip_temp_c":%s,"chip_limit_c":%d,"thermal_state":"%s","max_threads":%d,"max_simulators":%d,"max_builds":%d,"simulators_booted":%d,"xcodebuild_running":%d,"safety":"%s","mode_until":%s,"mode_after":%s,"app_pid":%d}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$on" "$level" "$mode" "$chip" "$max_chip_c" "$thermal" "$max_threads" "$max_simulators" "$max_builds" \
     "$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)" "$(pgrep -U "$(id -u)" -x xcodebuild | wc -l)" "$safety" "$until" "$after" "${pid:-0}"
+}
+
+paused_jobs() { # how many of Claude's jobs the app holds still. Without the app nothing counts as paused: the watchdog lets them go on
+  local n
+  n=$(sed -n 's/.*"paused":\([0-9]*\).*/\1/p' "$support/follow.json" 2>/dev/null | head -1)
+  [[ ${n:-0} -gt 0 ]] && pgrep -x WarmthMenu >/dev/null && echo "$n" || echo 0
+}
+
+wait_for() { # KIND: one ticket for each waiter, the oldest goes first, and the next one only a minute later, when the first job counts
+  local kind=$1 q="$support/queue" other pid said first end=$(( SECONDS + ${WARMTH_WAIT_MAX:-6600} ))
+  (umask 077; mkdir -p "$q")
+  ticket="$q/$kind.$(date +%s).$$"; : > "$ticket" || exit 2   # not local: the EXIT trap needs it
+  trap 'rm -f "$ticket"' EXIT; trap 'exit 4' TERM INT HUP
+  while :; do
+    first=1
+    for other in "$q/$kind".*; do
+      [[ $other == "$ticket" ]] && break
+      pid=${other##*.}
+      if ps -o command= -p "$pid" 2>/dev/null | grep -q 'warmth wait'; then first=0; break; fi
+      rm -f "$other"   # its waiter is gone
+    done
+    if (( first )) && (( $(date +%s) - $(cat "$q/last" 2>/dev/null || echo 0) >= ${WARMTH_WAIT_GAP:-60} )) && said=$("$dir/warmth" go "$kind"); then
+      date +%s > "$q/last"; echo "$said. There is room now: start the $kind at once."; exit 0
+    fi
+    (( SECONDS < end )) || { echo "still no room for a $kind: ${said:-others wait too}. Run \`warmth wait $kind\` again and tell the user."; exit 3; }
+    sleep "${WARMTH_WAIT_STEP:-20}"
+  done
+}
+
+# ---- Simulators that Claude started. The gate notes each one it lets through in claude-boots: "time UDID-or-name". Without a note a simulator is not Claude's. ----
+booted_sims() { # "start-time UDID name" of each booted simulator
+  local pid d began
+  pgrep -U "$(id -u)" -lf launchd_sim | sed -nE 's#^([0-9]+) launchd_sim (/.*)/data/var/run/.*#\1 \2#p' | while read -r pid d; do
+    began=$(date -j -f '%a %b %d %T %Y' "$(ps -o lstart= -p "$pid" | xargs)" +%s 2>/dev/null) || continue
+    echo "$began ${d##*/} $(/usr/bin/plutil -extract name raw "$d/device.plist" 2>/dev/null)"
+  done
+}
+claude_sims() { # the same lines, newest first, only those that started within 3 minutes after Claude asked for exactly this one
+  booted_sims | while read -r began id name; do
+    awk -v b="$began" -v i="$id" -v n="$name" '{t=$1; sub(/^[0-9]+ /,"")} t>=b-180 && t<=b+2 && (toupper($0)==toupper(i) || $0==n) {f=1} END{exit !f}' "$support/claude-boots" 2>/dev/null && echo "$began $id $name"
+  done | sort -rn
+}
+sims() { # reduce|restore N
+  local n=$2 have began id name off="$support/sims-off" t
+  have=$(booted_sims | wc -l)
+  if [[ $1 == reduce ]]; then
+    claude_sims | while read -r began id name; do
+      (( have > n )) || break
+      pgrep -lf xcodebuild | grep -qF -e "$id" -e "name=$name" && continue   # a test uses it
+      xcrun simctl shutdown "$id" 2>/dev/null || continue
+      echo "$(date +%s) $id $name" >> "$off"; have=$(( have - 1 )); echo "shut down simulator $name, Claude started it"
+    done
+  elif [[ -s $off ]] && (( have < n )); then
+    read -r t id name < "$off"
+    tail -n +2 "$off" > "$off.new" && mv "$off.new" "$off"; [[ -s $off ]] || rm -f "$off"
+    (( $(date +%s) - t < 86400 )) || return 0   # a day later nobody waits for it
+    booted_sims | grep -qF "$id" && return 0
+    echo "$(date +%s) $id" >> "$support/claude-boots"
+    xcrun simctl boot "$id" 2>/dev/null && echo "started simulator $name again"
+  fi
+  return 0
+}
+
+jobs_now() {
+  local f="$support/follow.json" list=
+  [[ -s $f ]] && list=$(/usr/bin/jq -r '.jobs[] | "\(.name) \(.job): \(if .state == "normal" then "full speed" elif .state == "slow" then "slowed" else "paused" end) since \(.since)"' "$f" 2>/dev/null)
+  echo "${list:-No job of Claude is slowed or paused.}"
+  list=$(claude_sims | cut -d' ' -f3- | paste -sd, -)
+  [[ -z $list ]] || echo "Simulators that Claude started: $list"
+  [[ ! -s $support/sims-off ]] || echo "Shut down for now: $(cut -d' ' -f3- "$support/sims-off" | paste -sd, -)"
 }
 
 is_level() { [[ " $levels " == *" $1 "* ]]; }
@@ -166,6 +242,8 @@ case ${1:-} in
        [[ $chip != "?" ]] && awk -v a="$chip" -v b="$max_chip_c" 'BEGIN{exit !(a>=b)}' && hold "chip $chip C, limit $max_chip_c C: no new heavy jobs, wait until it cools down"
        sims=$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)   # one per booted simulator, and much cheaper than asking simctl
        builds=$(pgrep -x xcodebuild | wc -l | tr -d ' ')
+       paused=$(paused_jobs)
+       [[ $what != thread ]] && (( paused > 0 )) && hold "paused jobs $paused: they go on first when there is room"
        [[ $what != thread ]] && (( builds >= ${max_builds:-99} )) && hold "builds $((builds)) of $max_builds: wait until a build ends"
        [[ $("$dir/heat-check" --short) == HOT ]] && hold "heat-check says HOT: no new heavy jobs, run heat-check to see why"
        [[ $what == thread ]] && { echo "ok: use at most $max_threads threads in all"; exit 0; }
@@ -176,11 +254,16 @@ case ${1:-} in
          echo "ok: $full"; exit 0
        fi
        echo "ok"; exit 0 ;;
+  wait) [[ ${2:-} == build || ${2:-} == simulator || ${2:-} == thread ]] || { echo "usage: warmth wait build|simulator|thread" >&2; exit 2; }
+       wait_for "$2" ;;
+  jobs) jobs_now ;;
+  sims) [[ ${2:-} =~ ^(reduce|restore)$ && ${3:-} =~ ^[0-9]{1,2}$ ]] || { echo "usage: warmth sims reduce|restore N" >&2; exit 2; }
+       sims "$2" "$3" ;;
   pace) pace "${2:-}" ;;
   ""|status) [[ ${2:-} == --json ]] && { json; exit 0; }
        read -r chip thermal < <(live)
        state=off; [[ $enabled == 1 ]] && state=on
        echo "Warmth $level ($state): chip may reach ${max_chip_c}°C, $max_threads threads, $max_simulators simulators, $max_builds builds."
        echo "Now: chip ${chip}°C, thermal $thermal." ;;
-  *) echo "usage: warmth [status [--json]|set N|timer SEC THEN|timer off|on|off|table|pace [--json]|limits|go [build|simulator|thread]]" >&2; exit 2 ;;
+  *) echo "usage: warmth [status [--json]|set N|timer SEC THEN|timer off|on|off|table|pace [--json]|limits|go [build|simulator|thread]|wait KIND|jobs]" >&2; exit 2 ;;
 esac

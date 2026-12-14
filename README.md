@@ -89,9 +89,23 @@ While a timer runs, the pop-up shows a bar with the time left and the pill has a
 ./warmth limits reset
 ```
 
+## Claude follows the dial: OFF by default
+
+Switch it on in Settings > General. Then Claude's own builds and tests shrink to what the mode allows, and grow again. Nothing else is touched: not your own builds, not your simulators.
+
+| When | What the app does |
+| --- | --- |
+| Too many jobs, or over the chip limit for 20 seconds | All of Claude's jobs slow down: they move to the efficiency cores |
+| Still too much a minute later | The newest job pauses. One a minute, never the last one |
+| 5°C under the limit for a minute | One paused job goes on, oldest first. Then full speed. If that was too early, it waits longer the next time |
+| You turn the dial up | Paused jobs go on at once, as many as the new mode allows |
+| Too many simulators for a minute | Idle simulators that Claude started shut down, and start again when there is room |
+
+Pausing also needs the watchdog (`./install-login-item.sh --watchdog`). Without it jobs only slow down. Quit, a crash, the switch or "Resume all" let everything go on. `./warmth jobs` shows the state. A job that Claude could not start waits in line with `./warmth wait build`.
+
 ## Safety actions: OFF by default
 
-**The app does nothing to your Mac until you switch on Settings > General > Safety actions yourself.** While it is off, the app closes no simulators, changes no priorities and pauses nothing. It only shows the temperature and writes the status file.
+**Apart from "Claude follows the dial", the app does nothing to your Mac until you switch on Settings > General > Safety actions yourself.** While both are off, the app closes no simulators, changes no priorities and pauses nothing. It only shows the temperature and writes the status file.
 
 When it is on:
 
@@ -136,7 +150,7 @@ Nothing is connected to Claude until you run one of these. Each one copies your 
 - Forge goes back to Build by itself after 2 hours (1 or 4 in Settings).
 - The schedule changes the level when a block starts. After the block the level from before comes back.
 - The temperature is up to 30 seconds old while the Mac is cool, 60 on battery, 10 when it is hot or a build runs. Opening the pop-up reads it again.
-- `./WarmthMenu --test-plan` checks the schedule rules, `--test-safety` the safety rules, `--test-pace` how often it reads.
+- `./WarmthMenu --test-plan` checks the schedule rules, `--test-follow` how Claude's jobs follow the dial, `--test-safety` the safety rules, `--test-pace` how often it reads.
 
 ## Contributing
 

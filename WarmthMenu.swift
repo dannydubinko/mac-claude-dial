@@ -231,18 +231,19 @@ let statusFile = supportDir + "/thermal.json"
 }
 
 // Your own processes with exactly one of these names. The start time tells a reused PID apart.
-struct Proc: Equatable { let pid: pid_t, startS: UInt64, startUS: UInt64, name: String, nice: Int32 }
+struct Proc: Equatable { let pid: pid_t, startS: UInt64, startUS: UInt64, name: String, nice: Int32; var ppid: pid_t = 0 }
 func proc(_ pid: pid_t) -> Proc? {
     var i = proc_bsdinfo(); let size = Int32(MemoryLayout<proc_bsdinfo>.size)
     guard pid > 1, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &i, size) == size, i.pbi_uid == getuid() else { return nil }
     let name = withUnsafeBytes(of: &i.pbi_name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-    return Proc(pid: pid, startS: i.pbi_start_tvsec, startUS: i.pbi_start_tvusec, name: name, nice: i.pbi_nice)
+    return Proc(pid: pid, startS: i.pbi_start_tvsec, startUS: i.pbi_start_tvusec, name: name, nice: i.pbi_nice, ppid: pid_t(i.pbi_ppid))
 }
-func myProcesses(_ names: Set<String>) -> [Proc] {
+func myProcesses(_ names: Set<String>) -> [Proc] { myProcesses().filter { names.contains($0.name) } }
+func myProcesses() -> [Proc] {
     let mine = UInt32(PROC_UID_ONLY), size = MemoryLayout<pid_t>.size
     var pids = [pid_t](repeating: 0, count: Int(proc_listpids(mine, getuid(), nil, 0)) / size + 256)
     let n = proc_listpids(mine, getuid(), &pids, Int32(pids.count * size))
-    return pids.prefix(max(0, Int(n) / size)).compactMap(proc).filter { names.contains($0.name) }
+    return pids.prefix(max(0, Int(n) / size)).compactMap(proc)
 }
 
 // The hottest chip sensor and the thermal state, read inside the app: starting the `sensors` tool for each reading cost more than
@@ -303,6 +304,62 @@ struct SafetyRules {
     mutating func reset() { warm = Streak(); hot = Streak(); danger = Streak() }
 }
 
+// ---- Follow the dial, without side effects. `WarmthMenu --test-follow` checks the rules. ----
+// Too warm or too many for the mode: first slow Claude's jobs, then pause one a minute, newest first. Never the last one: it is only slowed.
+// Room again: let one go on at a time, oldest first. After the dial goes up: at once, as many as the new mode allows.
+enum JobState: String { case normal, slow, paused }
+struct FollowRules {
+    var over = SafetyRules.Streak(), room = SafetyRules.Streak()
+    var limit: Int?, cap = 0, lastAt = Date.distantPast, actedAt = Date.distantPast, relaxedAt = Date.distantPast
+    var calm = 60.0   // how long it must be cool before work grows again. Doubles when that was too early, so it does not swing.
+    // jobs: oldest first. others: builds that Claude did not start; they count, but nothing touches them. limit is nil while the warmth limit is off.
+    mutating func step(_ jobs: [JobState], others: Int = 0, chip: Double?, serious: Bool = false, limit: Int?, cap: Int, canPause: Bool = true, at: Date) -> [JobState] {
+        guard let limit else { self = FollowRules(); return jobs.map { _ in .normal } }
+        let raised = self.limit.map { limit > $0 || cap > self.cap } ?? false
+        let changed = self.limit != nil && (limit != self.limit || cap != self.cap)
+        self.limit = limit; self.cap = cap
+        if changed || at.timeIntervalSince(lastAt) > 75 { over = .init(); room = .init() }   // a long gap: the Mac slept
+        if changed { calm = 60; actedAt = .distantPast }
+        lastAt = at
+        let hot = serious || (chip ?? 0) > Double(limit)
+        over.add(hot, at); room.add(!serious && (chip ?? 0) <= Double(limit - 5), at)
+        var out = jobs
+        let allowed = max(1, cap - others)
+        var running: Int { out.filter { $0 != .paused }.count }
+        func start(_ state: JobState, upTo n: Int) { while running < n, let i = out.firstIndex(of: .paused) { out[i] = state } }
+        if raised, !hot {
+            out = out.map { $0 == .slow ? .normal : $0 }
+            start(.normal, upTo: allowed); return out
+        }
+        start(.slow, upTo: 1)   // the last job never stands still
+        let tooMany = running > allowed, tooWarm = over.holds(at, for: 20)
+        if tooMany || tooWarm {
+            if out.contains(.normal) {
+                if tooWarm, at.timeIntervalSince(relaxedAt) < 300 { calm = min(960, calm * 2) }
+                out = out.map { $0 == .normal ? .slow : $0 }; actedAt = at; room = .init()
+            } else if canPause, running > 1, at.timeIntervalSince(actedAt) >= 60, let i = out.lastIndex(where: { $0 != .paused }) {
+                if tooWarm, at.timeIntervalSince(relaxedAt) < 300 { calm = min(960, calm * 2) }
+                out[i] = .paused; actedAt = at; room = .init()
+            }
+        } else if room.holds(at, for: calm), out.contains(where: { $0 != .normal }) {
+            if running < allowed, out.contains(.paused) { start(.slow, upTo: running + 1); relaxedAt = at; room = .init() }
+            else if out.contains(.slow) { out = out.map { $0 == .slow ? .normal : $0 }; relaxedAt = at; room = .init() }
+        }
+        return out
+    }
+}
+let followFile = supportDir + "/follow.json", simsOffFile = supportDir + "/sims-off"
+// Claude Code itself, by its path: the app bundle inside Claude Desktop, or the command line version.
+func isClaude(_ p: Proc) -> Bool {
+    if fakeTemp != nil { return p.name == environment["WARMTH_TEST_CLAUDE"] }
+    var b = [CChar](repeating: 0, count: 4096)
+    guard proc_pidpath(p.pid, &b, UInt32(b.count)) > 0 else { return false }
+    let path = String(cString: b)
+    return path.hasSuffix("/claude") || path.contains("/claude/versions/")
+}
+// macOS keeps "background" processes on the efficiency cores. Their new children start there too. The same call as `taskpolicy -b -p`.
+func setSlow(_ p: Proc, _ slow: Bool) { _ = setpriority(PRIO_DARWIN_PROCESS, id_t(p.pid), slow ? PRIO_DARWIN_BG : 0) }
+
 let journalFile = supportDir + "/pause.json"
 let logFile = home + "/Library/Logs/WarmthDial.log"
 func log(_ text: String) {
@@ -318,10 +375,11 @@ func log(_ text: String) {
 let environment = ProcessInfo.processInfo.environment
 let fakeTemp = environment["WARMTH_FAKE_TEMP"].flatMap(Double.init)
 let heavyNames: Set<String> = fakeTemp == nil ? ["xcodebuild", "swift-frontend"] : Set((environment["WARMTH_TEST_NAMES"] ?? "").split(separator: ",").map(String.init))
+let jobNames: Set<String> = fakeTemp == nil ? ["xcodebuild", "swift-build", "swift-test"] : heavyNames
 
 // How long until the next reading. nil: rest. Fast only when somebody looks, a build runs or it gets hot.
-func pace(chip: Double?, calm: Bool, builds: Int, limit: Int?, safety: Bool, paused: Bool, watched: Bool, asleep: Bool, saving: Bool) -> Double? {
-    if asleep && !safety && !paused { return nil }
+func pace(chip: Double?, calm: Bool, builds: Int, limit: Int?, safety: Bool, paused: Bool, watched: Bool, asleep: Bool, saving: Bool, follow: Bool = false) -> Double? {
+    if asleep && !safety && !paused { return follow ? (saving ? 60 : 30) : nil }
     if paused || watched || !calm || builds > 0 || (chip ?? 0) >= 60 { return 10 }
     if safety, let limit, let chip, chip > Double(limit - 5) { return 10 }
     return saving && !safety ? 60 : 30
@@ -335,7 +393,7 @@ final class Engine {
     var publish: (Double?, String) -> Void = { _, _ in }
 
     func start() {
-        log("start"); resumeAll("Warmth started")
+        log("start"); resumeAll("Warmth started"); release("Warmth started")
         for s in [SIGTERM, SIGINT] {
             signal(s) { _ in }   // a handler, not SIG_IGN: child tools must not inherit an ignored signal
             let source = DispatchSource.makeSignalSource(signal: s, queue: .global(qos: .userInteractive))
@@ -357,10 +415,12 @@ final class Engine {
     private func next(_ chip: Double?, _ thermal: String, builds: Int, limit: Int?) {
         let saving = ProcessInfo.processInfo.isLowPowerModeEnabled || IOPSGetProvidingPowerSourceType(nil)?.takeUnretainedValue() as String? == kIOPMBatteryPowerKey
         let safety = prefs.bool(forKey: "safetyActions")
-        var wait = pace(chip: chip, calm: thermal == "nominal" && stage < .hot, builds: builds, limit: limit, safety: safety, paused: pausedUntil != nil, watched: watched, asleep: asleep, saving: saving)
-        // Without this macOS may slow the timer of an app that has no window. Only the safety actions need that.
-        if safety, awake == nil { awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Warmth safety actions") }
-        if !safety, let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
+        lock.lock(); let busy = !jobs.isEmpty; lock.unlock()
+        var wait = pace(chip: chip, calm: thermal == "nominal" && stage < .hot, builds: builds, limit: limit, safety: safety, paused: pausedUntil != nil || busy, watched: watched, asleep: asleep, saving: saving, follow: prefs.bool(forKey: "followDial"))
+        // Without this macOS may slow the timer of an app that has no window. Only the safety actions and jobs that follow the dial need that.
+        let alert = safety || busy
+        if alert, awake == nil { awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Warmth watches running jobs") }
+        if !alert, let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
         if let until = pausedUntil, let w = wait { wait = min(w, max(0.1, until.timeIntervalSinceNow)) }   // a pause ends on time
         if let wait { timer?.schedule(deadline: .now() + wait, leeway: .milliseconds(Int(wait * (safety ? 50 : 100)))) } else { timer?.schedule(deadline: .distantFuture) }
     }
@@ -373,6 +433,7 @@ final class Engine {
         if next != stage { log("stage \(next.word): chip \(chip.map { String(Int($0)) } ?? "?")C, limit \(s.chipMax)C, thermal \(thermal)") }
         stage = next
         if prefs.bool(forKey: "safetyActions") { act(now, allowed: s.sims) }
+        follow(now, chip, thermal, s)
         let builds = writeStatus(chip, thermal)
         self.next(chip, thermal, builds: builds, limit: s.on ? s.chipMax : nil)
         DispatchQueue.main.async { self.publish(chip, thermal) }
@@ -395,13 +456,13 @@ final class Engine {
             "thermal_state": ["nominal", "fair", "serious", "critical"].contains(thermal) ? thermal : "unknown",
             "max_threads": s.threads, "max_simulators": s.sims, "max_builds": s.builds,
             "simulators_booted": heavy.count - builds, "xcodebuild_running": builds,
-            "safety": safetyWord,
+            "safety": safetyWord, "claude_slow": jobs.filter { $0.state == .slow }.count, "claude_paused": jobs.filter { $0.state == .paused }.count,
             "mode_until": runs ? stamps.string(from: Date(timeIntervalSince1970: Double(t!.until))) as Any : NSNull(),
             "mode_after": runs ? goBack(s.level, t!.then) as Any : NSNull(), "last_switch": lastSwitch.map { $0 as Any } ?? NSNull(), "app_pid": Int(getpid())
         ]
-        // The same values again: no write for up to a minute. With the safety actions on every reading counts, because the watchdog wants a file under 20 s old.
+        // The same values again: no write for up to a minute. With the safety actions on, or a slowed or paused job, every reading counts, because the watchdog wants a file under 20 s old.
         let now = Date(), same = written?.isEqual(to: status) == true, age = now.timeIntervalSince(writtenAt)
-        if same, !last, (0..<50).contains(age), !prefs.bool(forKey: "safetyActions"), pausedUntil == nil, access(statusFile, F_OK) == 0 { return builds }
+        if same, !last, (0..<50).contains(age), !prefs.bool(forKey: "safetyActions"), pausedUntil == nil, !jobs.contains(where: { $0.state != .normal }), access(statusFile, F_OK) == 0 { return builds }
         let plain = status as NSDictionary
         status["timestamp"] = stamps.string(from: now)
         if writePrivate(statusFile, status) { written = plain; writtenAt = now }
@@ -473,8 +534,8 @@ final class Engine {
         if first { tell("Danger: the Mac is very hot. Builds are paused for up to 90 seconds.") }
     }
     func same(_ p: Proc) -> Bool { proc(p.pid).map { $0.startS == p.startS && $0.startUS == p.startUS } ?? false }
-    func journal() -> [Proc] {
-        guard let d = FileManager.default.contents(atPath: journalFile), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
+    func journal(_ file: String = journalFile) -> [Proc] {
+        guard let d = FileManager.default.contents(atPath: file), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
         return (j["processes"] as? [[String: Any]] ?? []).compactMap {
             guard let p = $0["pid"] as? Int, let pid = pid_t(exactly: p), let a = $0["start_s"] as? UInt64, let b = $0["start_us"] as? UInt64 else { return nil }
             return Proc(pid: pid, startS: a, startUS: b, name: "", nice: 0)
@@ -488,9 +549,92 @@ final class Engine {
         if pausedUntil != nil || !all.isEmpty { quietUntil = Date().addingTimeInterval(300) }
         pausedUntil = nil
     }
+
+    // ---- Follow the dial: Claude's own jobs shrink to what the mode allows, and grow again. Not a safety action: it has its own switch, off by default. ----
+    struct Job { let root: Proc; var state = JobState.normal; var since = Date() }
+    var followRules = FollowRules(), jobs: [Job] = [], freeUntil = Date.distantPast, simsAt = Date.distantPast, simsOver: Date?
+    var following: String {   // one line for the menu
+        lock.lock(); defer { lock.unlock() }
+        let slow = jobs.filter { $0.state == .slow }.count, paused = jobs.filter { $0.state == .paused }.count
+        return jobs.isEmpty ? "no jobs" : slow + paused == 0 ? "\(plural(jobs.count, "job")), full speed" : "\(plural(jobs.count, "job")), \(slow) slowed, \(paused) paused"
+    }
+    func follow(_ now: Date, _ chip: Double?, _ thermal: String, _ s: (level: Int, on: Bool, chipMax: Int, sims: Int, builds: Int, threads: Int)) {
+        lock.lock(); defer { lock.unlock() }
+        guard !closing, prefs.bool(forKey: "followDial") else { if !jobs.isEmpty { release("the switch is off") }; return }
+        guard now >= freeUntil else { return }
+        let all = myProcesses(), byPid = Dictionary(all.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
+        func above(_ p: Proc) -> [Proc] { var up: [Proc] = [], at = p; while let q = byPid[at.ppid], up.count < 40 { up.append(q); at = q }; return up }
+        let named = all.filter { jobNames.contains($0.name) }, tops = named.map { ($0, above($0)) }.filter { !$0.1.contains { jobNames.contains($0.name) } }
+        let known = jobs
+        var next: [Job] = []
+        for (p, up) in tops {
+            if let j = known.first(where: { $0.root.pid == p.pid && $0.root.startS == p.startS && $0.root.startUS == p.startUS }) { next.append(j) }
+            else if up.contains(where: isClaude) { next.append(Job(root: p)) }
+        }
+        next.sort { ($0.root.startS, $0.root.startUS) < ($1.root.startS, $1.root.startUS) }
+        // Sleep, Hush and Lap mean one heavy job, also with a higher limit of your own. The same rule as `warmth pace`.
+        let cap = s.level < 50 ? 1 : s.builds
+        let want = followRules.step(next.map(\.state), others: tops.count - next.count, chip: chip, serious: thermal == "serious" || thermal == "critical",
+                                    limit: s.on ? s.chipMax : nil, cap: cap, canPause: FileManager.default.fileExists(atPath: watchdogPlist), at: now)
+        let before = next.map(\.state)
+        for i in next.indices where next[i].state != want[i] { next[i].state = want[i]; next[i].since = now }
+        jobs = next
+        // Their whole family: the build tool starts helpers and compilers. The journal comes before the first signal, so a crash can always be undone.
+        func family(_ root: Proc, _ all: [Proc]) -> [Proc] {
+            let kids = Dictionary(grouping: all, by: \.ppid); var out = [root], i = 0
+            while i < out.count { out += (kids[out[i].pid] ?? []).filter { k in !out.contains { $0.pid == k.pid } }; i += 1 }
+            return out
+        }
+        var held: [Proc] = [], snapshot = all
+        for round in 0..<5 {   // a child can start while its parent is being stopped, so look again until there is nothing new
+            let touched = next.filter { $0.state != .normal }.flatMap { family($0.root, snapshot) }
+            let new = touched.filter { !held.contains($0) && same($0) }
+            if round > 0 && new.isEmpty { break }
+            held += new
+            guard saveFollow(held) else { log("no follow journal, so nothing is slowed or paused"); undo(held); jobs = []; return }
+            for j in next where j.state != .normal {
+                for p in family(j.root, snapshot) where new.contains(p) { setSlow(p, true); if j.state == .paused { kill(p.pid, SIGSTOP) } }
+            }
+            snapshot = myProcesses()
+        }
+        for (i, j) in next.enumerated() where before[i] != j.state {
+            let f = family(j.root, snapshot)
+            if j.state == .normal { f.forEach { setSlow($0, false) } }
+            if before[i] == .paused { f.reversed().forEach { kill($0.pid, SIGCONT) } }   // helpers first, the build tool last
+            log("follow: \(j.root.name) \(j.root.pid) \(before[i].rawValue) -> \(j.state.rawValue), chip \(chip.map { String(Int($0)) } ?? "?")C, limit \(s.chipMax)C, \(modeName(s.level))")
+        }
+        followSimulators(now, allowed: s.on ? s.sims : 99, calm: !next.contains { $0.state != .normal } && (chip ?? 0) < Double(s.on ? s.chipMax : 999))
+    }
+    // Keys in this order: the watchdog and the `warmth` script read them as text.
+    func saveFollow(_ held: [Proc]) -> Bool {
+        guard jobs.contains(where: { $0.state != .normal }) else { unlink(followFile); return true }
+        return writePrivate(followFile, ["schema": 1, "paused": jobs.filter { $0.state == .paused }.count, "slow": jobs.filter { $0.state == .slow }.count,
+            "jobs": jobs.map { ["job": Int($0.root.pid), "name": $0.root.name, "state": $0.state.rawValue, "since": stamps.string(from: $0.since)] as [String: Any] },
+            "processes": held.map { ["pid": Int($0.pid), "start_s": $0.startS, "start_us": $0.startUS] as [String: Any] }])
+    }
+    func undo(_ ps: [Proc]) { for p in ps where same(p) { setSlow(p, false); kill(p.pid, SIGCONT) } }
+    func release(_ why: String) {
+        lock.lock(); defer { lock.unlock() }
+        let all = journal(followFile)
+        undo(all); unlink(followFile)
+        if !all.isEmpty { log("follow: all jobs at full speed, \(why)") }
+        jobs = []; followRules = FollowRules()
+    }
+    // Simulators: the script knows which ones Claude started. More than the mode allows for a minute: shut down idle ones of Claude. Room again: start them again, one a minute.
+    func followSimulators(_ now: Date, allowed: Int, calm: Bool) {
+        let booted = myProcesses(["launchd_sim"]).count, asked = fakeTemp == nil ? booted : Int(environment["WARMTH_TEST_SIMS"] ?? "0") ?? 0
+        if asked <= allowed { simsOver = nil } else if simsOver == nil { simsOver = now }
+        guard now.timeIntervalSince(simsAt) >= 60 else { return }
+        let word: String
+        if let t = simsOver, now.timeIntervalSince(t) >= 60 { word = "reduce" }
+        else if asked < allowed, calm, access(simsOffFile, F_OK) == 0 { word = "restore" } else { return }
+        simsAt = now
+        simQueue.async { let said = run("warmth", ["sims", word, String(allowed)]); if !said.isEmpty { log("follow: \(said.replacingOccurrences(of: "\n", with: "; "))") } }
+    }
+
     // Quit, log out or SIGTERM.
     func stop() {
-        lock.lock(); let first = !closing; closing = true; resumeAll("Warmth quits"); lock.unlock()
+        lock.lock(); let first = !closing; closing = true; resumeAll("Warmth quits"); release("Warmth quits"); lock.unlock()
         if first { log("quit"); writeStatus(nil, "unknown", last: true) }
     }
 }
@@ -498,7 +642,7 @@ final class Engine {
 // Saved choices. The views use the same keys with @AppStorage.
 let prefs = UserDefaults.standard
 let detailNames = ["Detailed", "Simple", "Compact"], lookNames = ["Vivid", "Spotlight", "Graphite"], pillNames = ["Full", "Outline", "Plain", "Icon"]
-let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillFill": 0, "pillText": 0, "pillOpacity": 100, "pillName": false, "forgeNotify": true, "safetyActions": false]   // safety actions stay off until the user switches them on
+let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillFill": 0, "pillText": 0, "pillOpacity": 100, "pillName": false, "forgeNotify": true, "safetyActions": false, "followDial": false]   // both stay off until the user switches them on
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -522,7 +666,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             DispatchQueue.main.async {   // later, because macOS can send this in the middle of a layout
                 guard let self else { return }
-                let safety = prefs.bool(forKey: "safetyActions")
+                let safety = prefs.bool(forKey: "safetyActions"), follow = prefs.bool(forKey: "followDial")
+                if follow != self.hadFollow { self.hadFollow = follow; self.engine.kick() }
                 if safety != self.hadSafety { self.hadSafety = safety; self.engine.kick() }
                 self.rebuild()
             }
@@ -547,7 +692,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.start()
         watchLevel()
     }
-    var hadSafety = prefs.bool(forKey: "safetyActions")
+    var hadSafety = prefs.bool(forKey: "safetyActions"), hadFollow = prefs.bool(forKey: "followDial")
 
     // ---- The level file changes when you pick a mode, here or with `warmth set`. macOS tells the app, so nothing has to look every few seconds. ----
     var levelWatch: DispatchSourceFileSystemObject?, settle: DispatchWorkItem?
@@ -706,6 +851,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         _ = add("Now: chip \(chip)°C, thermal \(thermal)", nil)
         _ = add("Allowed: \(plural(s.threads, "thread")), \(plural(s.sims, "simulator")), \(plural(s.builds, "build"))", nil)
+        if prefs.bool(forKey: "followDial") { _ = add("Claude: \(engine.following)", nil) }
         menu.addItem(.separator())
         let icons = NSMenu()
         for (i, name) in iconStyles.enumerated() {
@@ -721,7 +867,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // ---- Actions ----
     @objc func toggle() { _ = run("warmth", [readState().on ? "off" : "on"]); tick(); rebuild() }
-    @objc func resumeBuilds() { engine.resumeAll("Resume all in the menu") }
+    @objc func resumeBuilds() { engine.resumeAll("Resume all in the menu"); engine.lock.lock(); engine.release("Resume all in the menu"); engine.freeUntil = Date().addingTimeInterval(300); engine.lock.unlock() }
     @objc func setIcon(_ m: NSMenuItem) { prefs.set(m.representedObject as? Int ?? 1, forKey: "pillIcon") }
     @objc func pick(_ m: NSMenuItem) { choose(m.representedObject as? Int ?? 50) }
     // hold: the schedule holds the mode, so it ends the mode too. Only Forge keeps its own time.
@@ -946,6 +1092,7 @@ struct SettingsView: View {
     @AppStorage("pillName") private var pillName = false
     @AppStorage("forgeNotify") private var forgeNotify = true
     @AppStorage("safetyActions") private var safetyActions = false
+    @AppStorage("followDial") var followDial = false
     @State private var login = false
     @State private var tab = 0
     static let loginFile = home + "/Library/LaunchAgents/local.warmthmenu.plist"
@@ -979,6 +1126,11 @@ struct SettingsView: View {
                     Picker(selection: $appearance) { ForEach(0..<3, id: \.self) { Text(["Default", "Dark", "Light"][$0]).tag($0) } } label: { Text("Appearance"); Text("Also for the settings windows") }.pickerStyle(.segmented)
                 }
             } else {
+                Section {
+                    Toggle("Claude follows the dial", isOn: $followDial)
+                } footer: {
+                    Text("Too warm or too many jobs for the mode: Claude's builds and tests slow down, then pause one by one, newest first. The last one never pauses. They go on by themselves when there is room. Your own builds and simulators are never touched. Pausing also needs the watchdog: ./install-login-item.sh --watchdog")
+                }
                 Section {
                     Toggle("Safety actions", isOn: $safetyActions).onChange(of: safetyActions) { _, on in if !on { app.engine.resumeAll("safety actions switched off") } }
                 } footer: {
@@ -1433,16 +1585,66 @@ if CommandLine.arguments.contains("--test-safety") {
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
+// Debug: `WarmthMenu --test-follow` checks how Claude's jobs shrink and grow with the dial, and quits.
+if CommandLine.arguments.contains("--test-follow") {
+    // Plays readings 10 s apart and returns the states as text after each, such as "nsp". One letter for each job, oldest first.
+    struct Play {
+        var r = FollowRules(), jobs: [JobState], t = Date(timeIntervalSince1970: 0)
+        init(_ n: Int) { jobs = Array(repeating: .normal, count: n) }
+        var text: String { jobs.map { String($0.rawValue.first!) }.joined() }
+        mutating func go(_ seconds: Int, _ chip: Double?, limit: Int?, cap: Int, others: Int = 0, canPause: Bool = true, every: Int = 10) -> [String] {
+            stride(from: 0, to: seconds, by: every).map { _ in
+                jobs = r.step(jobs, others: others, chip: chip, limit: limit, cap: cap, canPause: canPause, at: t); t += Double(every); return text
+            }
+        }
+    }
+    var checks: [(String, Bool)] = []
+    func check(_ name: String, _ ok: Bool) { checks.append((name, ok)) }
+    var a = Play(3)
+    check("Forge, cool: three jobs at full speed", a.go(300, 70, limit: 90, cap: 3).allSatisfy { $0 == "nnn" })
+    let down = a.go(300, 60, limit: 78, cap: 2)
+    check("dial to Build: slow first, then pause only one, the newest", down[0] == "sss" && down[5] == "sss" && down[6] == "ssp" && !down.contains { $0.filter { $0 == "p" }.count > 1 })
+    check("then the two that stay get full speed again", down.last == "nnp")
+    check("dial up to Forge: the paused one goes on at once", a.go(10, 70, limit: 90, cap: 3) == ["nnn"])
+    var b = Play(3)
+    _ = b.go(30, 70, limit: 90, cap: 3)
+    let sleep = b.go(1200, 60, limit: 43, cap: 1)
+    check("Sleep, always too warm: one job stays, slowed, never paused", sleep.last == "spp" && sleep.allSatisfy { $0.contains("s") || $0.contains("n") })
+    b.jobs.removeFirst()
+    check("the last running job ends: the oldest paused one goes on", b.go(10, 60, limit: 43, cap: 1) == ["sp"])
+    check("limit off: all at full speed", b.go(10, 60, limit: nil, cap: 1) == ["nn"])
+    var c = Play(2)
+    let hot = c.go(300, 85, limit: 78, cap: 2)
+    check("too warm in the same mode: slow after 20 s, pause a minute later", hot[1] == "nn" && hot[2] == "ss" && hot[7] == "ss" && hot[8] == "sp")
+    check("just under the limit: nothing changes", c.go(600, 76, limit: 78, cap: 2).allSatisfy { $0 == "sp" })
+    let cool = c.go(150, 60, limit: 78, cap: 2)
+    check("cool for a minute: one step at a time", cool.contains("ss") && cool.last == "nn" && cool.first == "sp")
+    _ = c.go(50, 85, limit: 78, cap: 2)
+    check("too warm again soon: it waits longer the next time", c.r.calm == 120)
+    var d = Play(2)
+    check("a short peak does nothing", (d.go(20, 85, limit: 78, cap: 2) + d.go(10, 70, limit: 78, cap: 2) + d.go(20, 85, limit: 78, cap: 2)).allSatisfy { $0 == "nn" })
+    var e = Play(1)
+    check("your own builds count, but Claude keeps one job", e.go(600, 50, limit: 58, cap: 1, others: 2).allSatisfy { $0 == "n" })
+    var f = Play(3)
+    check("no watchdog: slow only, never pause", f.go(600, 85, limit: 58, cap: 1, canPause: false).allSatisfy { !$0.contains("p") } && f.text == "sss")
+    var g = Play(2)
+    check("no sensor: only the number of jobs counts", g.go(600, nil, limit: 58, cap: 1).last == "np")
+    var h = Play(2); _ = h.go(30, 85, limit: 90, cap: 2); _ = h.go(200, 85, limit: 58, cap: 1)
+    check("dial up, but too warm for the new mode: nothing starts yet", h.go(10, 85, limit: 78, cap: 2) == ["sp"])
+    for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
+    exit(checks.allSatisfy(\.1) ? 0 : 1)
+}
 // Debug: `WarmthMenu --test-pace` checks how often the app looks at the Mac and quits.
 if CommandLine.arguments.contains("--test-pace") {
-    func p(_ chip: Double? = 45, calm: Bool = true, builds: Int = 0, limit: Int? = 68, safety: Bool = false, paused: Bool = false, watched: Bool = false, asleep: Bool = false, saving: Bool = false) -> Double? {
-        pace(chip: chip, calm: calm, builds: builds, limit: limit, safety: safety, paused: paused, watched: watched, asleep: asleep, saving: saving)
+    func p(_ chip: Double? = 45, calm: Bool = true, builds: Int = 0, limit: Int? = 68, safety: Bool = false, paused: Bool = false, watched: Bool = false, asleep: Bool = false, saving: Bool = false, follow: Bool = false) -> Double? {
+        pace(chip: chip, calm: calm, builds: builds, limit: limit, safety: safety, paused: paused, watched: watched, asleep: asleep, saving: saving, follow: follow)
     }
     let checks: [(String, Bool)] = [
         ("cool and idle: 30 s, on battery 60 s", p() == 30 && p(saving: true) == 60),
         ("hot, a build, or the pop-up is open: 10 s", p(60) == 10 && p(builds: 1) == 10 && p(watched: true) == 10 && p(calm: false) == 10),
         ("the screen sleeps: rest", p(asleep: true) == nil && p(70, builds: 2, asleep: true) == nil),
         ("safety actions never rest", p(safety: true, asleep: true) == 30 && p(safety: true, saving: true) == 30 && p(paused: true, asleep: true) == 10),
+        ("following the dial goes on while the screen sleeps", p(asleep: true, follow: true) == 30 && p(follow: true) == 30),
         ("safety actions near a low limit: 10 s", p(45, limit: 43, safety: true) == 10 && p(45, limit: 43) == 30),
         ("no sensor: slow", p(nil) == 30)]
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }

@@ -26,6 +26,15 @@ booted() { # "UDID name" of each booted simulator, without asking simctl (slow)
     echo "${d##*/} $(/usr/bin/plutil -extract name raw "$d/device.plist" 2>/dev/null)"
   done
 }
+note_boots() { # boot|test: the simulators this command names, for `warmth sims`: later the app may shut down only these. A variable or "booted" is not a name
+  local notes="$HOME/Library/Application Support/WarmthDial/claude-boots" now name
+  now=$(date +%s)
+  if [[ $1 == boot ]]; then
+    tr ';&|' '\n' <<< "$command" | sed -nE "s/.*simctl[[:space:]]+boot[[:space:]]+(\"([^\"]+)\"|'([^']+)'|([^[:space:]'\")]+)).*/\\2\\3\\4/p"
+  else grep -oE "[^a-zA-Z](id|name)=[^,'\"]+" <<< "$command" | sed -E 's/^.(id|name)=//'; fi |
+    grep -vE '[$`]|^booted$|^$' | while IFS= read -r name; do echo "$now $name"; done >> "$notes"
+  (( $(wc -l < "$notes") < 200 )) || { tail -100 "$notes" > "$notes.new" && mv "$notes.new" "$notes"; }
+}
 test_boots() { # does an xcodebuild test name a simulator that is not booted?
   local tests dest id name on
   tests=$(tr ';&|' '\n' <<< "${command//\\$'\n'/ }" | grep xcodebuild | sed -E 's/-scheme[[:space:]]+[^[:space:]]+//g' | grep -E '[[:space:]]test(-without-building)?([[:space:])]|$)') || return 1
@@ -46,19 +55,24 @@ test_boots() { # does an xcodebuild test name a simulator that is not booted?
 warmth=${WARMTH_BIN:-WARMTH_PATH}
 [[ -x $warmth ]] || exit 0
 kind=build
-if grep -qE 'simctl[[:space:]]+boot([[:space:])]|$)' <<< "$hits" || test_boots 2>/dev/null; then kind=simulator; fi
+by=
+if grep -qE 'simctl[[:space:]]+boot([[:space:])]|$)' <<< "$hits"; then kind=simulator by=boot; elif test_boots 2>/dev/null; then kind=simulator by=test; fi
 # At most 8 s, then let it run. macOS has no `timeout`, perl's alarm does the same. A file, because a pipe would wait for a child that hangs.
 said=$(mktemp -t warmth-gate) || exit 0
 trap 'rm -f "$said"' EXIT
 /usr/bin/perl -e 'alarm 8; exec @ARGV' "$warmth" go "$kind" >"$said" 2>/dev/null
-[[ $? == 1 ]] || exit 0   # only a clear "hold" blocks
+if [[ $? != 1 ]]; then   # only a clear "hold" blocks
+  [[ $kind != simulator ]] || (umask 077; note_boots "$by") 2>/dev/null
+  exit 0
+fi
+queue="run \`$warmth wait $kind\` with run_in_background: it ends when there is room and wakes you, then run this command again"
 rule=$(head -1 "$said")
 
 if [[ $rule == simulators* ]]; then
-  echo "Warmth: hold. $rule. Waiting does not help: use a booted simulator, or shut down one you started yourself. Run a build as its own command. Do not go around this hold; if it lasts, tell the user." >&2
+  echo "Warmth: hold. $rule. Use a booted simulator, or shut down one you started yourself. Run a build as its own command. Only when you must have a new one: $queue. Do not go around this hold; if it lasts, tell the user." >&2
   exit 2
 fi
 # Say why, so Claude knows if waiting helps. Without an answer the message is the same, only without numbers.
 why=$(/usr/bin/perl -e 'alarm 1; exec @ARGV' "$warmth" status --json 2>/dev/null | /usr/bin/jq -r '"chip \(.chip_temp_c) of \(.chip_limit_c) C, \(.simulators_booted) simulators (limit \(.max_simulators)), \(.xcodebuild_running) builds (limit \(.max_builds))"' 2>/dev/null)
-echo "Warmth: hold. ${rule:-No new heavy job now}${why:+ ($why)}. Do light work and try again in about 5 minutes. Do not go around this hold; if it lasts, tell the user." >&2
+echo "Warmth: hold. ${rule:-No new heavy job now}${why:+ ($why)}. Do not poll. Queue it: $queue. Do light work until then. Do not go around this hold; if it lasts, tell the user." >&2
 exit 2

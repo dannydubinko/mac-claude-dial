@@ -4,7 +4,7 @@ State on 13 December 2026. Branch `warmth-strip-panel`, local git only. Start he
 
 ## What it is
 
-A menu bar dial that sets how warm the Mac may run, from Sleep (5) to Forge (100). The owner keeps using the Mac while Claude works in the background and stays inside the limits. The limit is advice: the app changes nothing on the Mac unless Safety actions are on.
+A menu bar dial that sets how warm the Mac may run, from Sleep (5) to Forge (100). The owner keeps using the Mac while Claude works in the background and stays inside the limits. The limit is advice: the app changes nothing on the Mac unless "Claude follows the dial" or Safety actions are on.
 
 ## What is built
 
@@ -19,6 +19,7 @@ A menu bar dial that sets how warm the Mac may run, from Sleep (5) to Forge (100
 | Pace | `warmth pace`: one, steady or full, and how many more jobs fit. `warmth_can_start` gives it too |
 | Claude server | `warmth_mcp.py`, local, over stdio, no network. `warmth_can_start` answers `can_build` and `can_boot_simulator` |
 | Build gate | Claude Code hook. Heat and too many builds hold builds. Too many simulators holds only new simulators |
+| Claude follows the dial | Built, OFF by default, its own switch in Settings > General. Too much for the mode: Claude's builds and tests slow down (efficiency cores), then pause one a minute, newest first, never the last one. Room again: they go on. Pausing needs the watchdog. Held jobs queue with `warmth wait`. `warmth jobs` shows it |
 | Safety actions | Built, but OFF by default. The watchdog they need is separate and not installed by default |
 | Background cost | About 0.03 to 0.06% of one core idle, 0.14 to 0.17% when warm, 28 MB. See [EFFICIENCY.md](EFFICIENCY.md) |
 
@@ -49,7 +50,7 @@ Outside this folder:
 | Place | What |
 | --- | --- |
 | `~/.nook-warmth-level`, `~/.nook-warmth-limits` | Level with its timer, and own limits |
-| `~/Library/Application Support/WarmthDial/` | Status file, notes between sessions, pause journal |
+| `~/Library/Application Support/WarmthDial/` | Status file, notes between sessions, pause journals (`pause.json`, `follow.json`), the queue, and the simulators Claude started (`claude-boots`, `sims-off`) |
 | `~/Library/Logs/WarmthDial.log` | Log |
 | `~/Library/LaunchAgents/local.warmthmenu.plist` | Start at login |
 | `~/.claude/hooks/warmth-gate.sh`, `~/.claude/settings.json`, `~/.claude/CLAUDE.md`, `~/.claude.json`, Claude Desktop config | The Claude parts |
@@ -64,7 +65,7 @@ swiftc -O WarmthMenu.swift -o WarmthMenu
 ./install-login-item.sh
 ```
 
-Checks: `./WarmthMenu --test-plan`, `--test-safety`, `--test-pace`, `--test-timer`, `--test-look`. `--sheet out.png` draws every pill.
+Checks: `./WarmthMenu --test-follow`, `--test-plan`, `--test-safety`, `--test-pace`, `--test-timer`, `--test-look`. `--sheet out.png` draws every pill.
 
 ## Moving the folder
 
@@ -83,6 +84,7 @@ A new app name is a bigger step: the saved settings belong to the name `WarmthMe
 ## Rules from the owner
 
 - Safety actions stay OFF until the owner says so.
+- When the dial goes down, Claude's work shrinks only to what the mode allows. The last job is slowed, never paused (the owner's choice, 13 December 2026), also when Sleep then stays over its limit.
 - No dimming of the screen.
 - Local git only: no push. `origin` still points to the GitHub repository; the owner will delete that repository.
 - The mode on the dial sets the limits. There is no separate heat rule.
@@ -102,5 +104,6 @@ A new app name is a bigger step: the saved settings belong to the name `WarmthMe
 
 - A macOS update can break the private temperature calls.
 - The gate reads command text. It can miss a hidden command, or hold one that only mentions a build. [CONNECT.md](CONNECT.md) lists what it cannot see.
+- Follow the dial knows a job by its parents: `xcodebuild`, `swift build` or `swift test` under Claude Code. A job that cut the link to Claude (`nohup`, a daemon) and builds through the iOS Simulator tool of Claude Desktop are not seen. A paused test can fail, because its app in the simulator goes on.
 - The rest while the screen sleeps was checked as a rule, not with a real sleeping screen.
 - `WarmthMenu.new`, if it is there, is an untracked build output.

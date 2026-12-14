@@ -76,5 +76,5 @@ Claude may ask you for Forge or a higher mode and say why. It never turns the di
 - If `warmth go` gives no clear answer, the server says no, and the gate lets the command run.
 - The gate works at once, also in sessions that are already open.
 - The gate reads the text of a command. A command that only mentions a build, for example inside brackets in a quoted text, can be held by mistake.
-- The gate lets a command run when anything goes wrong. It never stops or pauses a running job.
+- The gate lets a command run when anything goes wrong. It never stops or pauses a running job. The app does that, only with the switch "Claude follows the dial" on (see README).
 - `claude mcp list` shows if `warmth` is connected.

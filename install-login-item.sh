@@ -5,7 +5,7 @@
 #        ./install-login-item.sh --off      stop starting it at login, but leave it running now
 #        ./install-login-item.sh --watchdog      load the watchdog: it lets paused builds go on if the app crashes
 #        ./install-login-item.sh --watchdog-off  unload the watchdog
-# A plain install never loads the watchdog. Only the safety actions need it, and those are off by default.
+# A plain install never loads the watchdog. Only the safety actions and "Claude follows the dial" need it, and both are off by default.
 set -euo pipefail
 label="local.warmthmenu"
 dir="$(cd "$(dirname "$0")" && pwd)"

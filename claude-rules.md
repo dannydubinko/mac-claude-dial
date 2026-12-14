@@ -9,7 +9,12 @@
 - Before each heavy build or test run, call `warmth_can_start` with `build` and look at `can_build`, or run `~/Code/mac-heat-check/warmth go build` (exit 1 = hold).
 - Before you boot a simulator, look at `can_boot_simulator`, or run `~/Code/mac-heat-check/warmth go simulator`.
 - Too many simulators holds only new simulators. Builds and tests are allowed then: use a simulator that is already booted, and do not boot a new one.
-- On any other hold (chip too hot, thermal state, heat-check HOT, too many builds), do light work (reading, editing, planning) and try again in about 5 minutes. If the tool and the build gate disagree, the hold wins. Never go around it.
+- On any other hold (chip too hot, thermal state, heat-check HOT, too many builds), do not poll. Run `~/Code/mac-heat-check/warmth wait build` (or `simulator`, `thread`) with `run_in_background`: it ends when there is room and wakes you. Then start the held job yourself, without a word from the user. Do light work (reading, editing, planning) until then. Exit 3 means still no room after about 2 hours: queue it again and tell the user. If the tool and the build gate disagree, the hold wins. Never go around it.
+- The user can turn the dial down while you work. Then the app slows your builds and tests, and pauses the newest ones, until the work fits the mode. It never pauses the last one. When there is room, they go on by themselves from the same point.
+  - A job that seems stuck can be paused: run `~/Code/mac-heat-check/warmth jobs` before you decide that it hangs. Do not stop it, start it a second time, or change its priority or state.
+  - Run long builds and tests with `run_in_background`, so a pause does not meet a time limit.
+  - If a test fails and it was paused, run it once more before you look for a bug.
+  - The app can also shut down an idle simulator that you started, and start it again later. Name the simulator (UDID or name) when you boot one, not a variable, so the app knows it is yours.
 - Stay within `max_threads`, `max_simulators` and `max_builds` from `warmth_status`. They count for the whole Mac, not for each session.
 - Shut down simulators you booted when you are done with them. Leave all others alone.
 - If a hold lasts over 30 minutes, tell the user why, with the numbers.
