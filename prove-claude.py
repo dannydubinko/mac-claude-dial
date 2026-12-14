@@ -1,8 +1,8 @@
 #!/usr/bin/python3
-"""Proof that every Claude part on this Mac follows the same Warmth rules. Usage: ./prove-claude.py   (about 10 s)
+"""Proof that every Claude part on this Mac follows the same Warmth rules. Usage: ./prove-claude.py   (about 20 s)
 
 It asks `warmth go`, the installed gate, and the server as Claude Code and Claude Desktop start it, then compares the answers.
-Part 1 uses the Mac as it is now. Parts 2 and 3 use made-up readings and modes in a temporary folder, to show the holds and the pace without heating the Mac.
+Part 1 uses the Mac as it is now. Parts 2 to 4 use made-up readings, modes and fans in a temporary folder, to show the holds and the pace without heating the Mac.
 It starts no build and no simulator, and changes no setting. Exit 0 = all the same, 1 = something is not right.
 """
 import json
@@ -11,7 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 
 DIR = os.path.dirname(os.path.realpath(__file__))
 HOME = os.path.expanduser("~")
@@ -126,6 +127,18 @@ CASES = [("cool and quiet", {}, (True, True)), ("chip at its limit", {"CHIP": "7
          ("memory almost full", {"FREE": "5"}, (False, False)), ("high load and swap", {"LOAD": "20", "SWAP": "8000"}, (False, False))]
 
 
+# What the app writes about the fans, its age in seconds, level, reading, right answers for a build and a simulator, and right numbers (pace, more builds)
+ROOM, HOLD = {"fan_headroom": 0.9, "fan_state": "room", "fan_bonus": 1}, {"fan_headroom": 0.05, "fan_state": "hold", "fan_bonus": 0}
+FANS = [("Forge, room, 3 builds run", ROOM, 5, 100, {"BUILDS": "3"}, (True, True), ("full", 1)), ("Forge, room, 4 builds run", ROOM, 5, 100, {"BUILDS": "4"}, (False, False), ("full", 0)),
+        ("Build, room, 2 builds run", ROOM, 5, 75, {"BUILDS": "2"}, (True, True), ("steady", 1)), ("Forge, old fan data", ROOM, 90, 100, {"BUILDS": "3"}, (False, False), ("full", 0)),
+        ("Design, fans change nothing", ROOM, 5, 55, {"BUILDS": "1"}, (False, False), ("steady", 0)), ("Forge, room, chip at limit", ROOM, 5, 100, {"CHIP": "90"}, (False, False), ("full", 0)),
+        ("Forge, room, chip 4 C under", ROOM, 5, 100, {"CHIP": "86", "BUILDS": "3"}, (False, False), ("full", 0)), ("Forge, room, macOS serious", ROOM, 5, 100, {"THERMAL": "serious"}, (False, False), ("full", 0)),
+        ("Forge, fans say hold", HOLD, 5, 100, {"CHIP": "80"}, (False, False), ("full", 0)), ("Design, fans say hold", HOLD, 5, 55, {}, (True, True), ("steady", 1)),
+        ("Forge, hold but old", HOLD, 90, 100, {"CHIP": "80"}, (True, True), ("full", 3)), ("Forge, broken fan data", {"fan_state": "room", "fan_bonus": 9, "fan_headroom": "x"}, 5, 100, {"BUILDS": "3"}, (False, False), ("full", 0)),
+        ("Forge, room, 4 simulators", ROOM, 5, 100, {"SIMS": "4"}, (True, False), ("full", 4))]
+LIMITS = {55: (68, 3, 2, 1), 75: (78, 4, 3, 2), 100: (90, 5, 4, 3)}
+
+
 # level, its limits (chip threads simulators builds), reading, right answer (pace, more builds, more simulators)
 PACES = [("Sleep, quiet", 5, (43, 1, 1, 1), {"CHIP": "40"}, ("one", 1, 1)), ("Hush, quiet", 15, (48, 1, 1, 1), {"CHIP": "40"}, ("one", 1, 1)),
          ("Lap, quiet", 35, (58, 2, 1, 1), {}, ("one", 1, 1)), ("Lap, own limit of 3 builds", 35, (58, 2, 3, 3), {}, ("one", 1, 1)),
@@ -155,6 +168,20 @@ def made_up():
             env = {**COOL, "HOME": t, "PATH": t + ":/usr/bin:/bin:/usr/sbin:/sbin", **reading}
             said = server_pace(["/usr/bin/python3", t + "/warmth_mcp.py"], env)
             line(said == right, "%-27s %s" % (name, "%s, %d more builds, %d more simulators" % right if said == right else "must be %s, is %s" % (right, said)))
+        print("\n4. Made-up fans: more room, hold, or no change?")
+        support = t + "/Library/Application Support/WarmthDial"
+        os.makedirs(support, exist_ok=True)
+        for name, fan, age, level, reading, right, count in FANS:
+            with open(os.path.join(t, ".nook-warmth-level"), "w", encoding="utf-8") as f:
+                f.write("level=%d\nenabled=1\nmax_chip_c=%d\nmax_threads=%d\nmax_simulators=%d\nmax_builds=%d\n" % ((level,) + LIMITS[level]))
+            with open(support + "/thermal.json", "w", encoding="utf-8") as f:
+                at = datetime.fromtimestamp(time.time() - age, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                json.dump({"schema": 1, "timestamp": at, "enabled": True, "level": level, "fan_count": 2, "fan_rpm": [2300, 2500], "fan_max_rpm": [7826, 7826], **fan}, f)
+            env = {**COOL, "HOME": t, "PATH": t + ":/usr/bin:/bin:/usr/sbin:/sbin", "WARMTH_BIN": t + "/warmth", **reading}
+            server = ["/usr/bin/python3", t + "/warmth_mcp.py"]
+            said, n = (ask_script(t + "/warmth", env), ask_gate(env), ask_server(server, env)), (server_pace(server, env) or (None, None))[:2]
+            ok = set(said) == {right} and n == count
+            line(ok, "%-28s %s" % (name, "%s, %d more builds" % (words(right), count[1]) if ok else "must be: %s %s. Script: %s. Gate: %s. Server: %s %s" % ((words(right), count) + tuple(map(words, said)) + (n,))))
 
 
 if __name__ == "__main__":

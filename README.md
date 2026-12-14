@@ -121,6 +121,17 @@ Pausing also needs the watchdog, which lets builds go on if the app crashes. It 
 
 The app writes `~/Library/Application Support/WarmthDial/thermal.json` when a value changes and at least once a minute, but not while the screen sleeps. If its `timestamp` is older than `max_age_s` (90 seconds), the file says nothing about now: ask `warmth status --json`, which always measures. The Claude server does that by itself. `mode_until` and `mode_after` tell when the mode ends and which level follows; they are `null` without a timer. `warmth status --json` gives the same fields, except `last_switch`, measured now.
 
+**Fans, in Build and Forge only.** The app reads the speed of the fans (read only, it never controls them) and works out how much cooling is left: `fan_headroom` is 1 when the fans are at their slowest and 0 when one is at its maximum.
+
+| `fan_state` | When | What it does |
+| --- | --- | --- |
+| `room` | 0.5 or more for 60 seconds, the chip 5°C or more under the mode's limit, and macOS says nominal. Ends under 0.3 | 1 more build and 1 more thread (`fan_bonus`). `max_builds` and `max_threads` already count it. No extra simulator |
+| `normal` | In between, and always in the other modes | Nothing |
+| `hold` | Under 0.15 while the chip gets warmer and is within 15°C of the limit. Ends at 0.3, or after a minute without warming | No new jobs |
+| `unknown` | No fans, a strange value, the app is not running, or data over 75 seconds old | Nothing |
+
+The mode's chip limit and the thermal state of macOS always win. When the extra room ends, only new jobs wait: nothing is paused for it. The file also has `fan_count`, `fan_rpm` and `fan_max_rpm`, one number per fan. While the screen sleeps and "Claude follows the dial" is off, the app rests, so there is no extra room.
+
 Nothing is connected to Claude until you run one of these. Each one copies your settings file first, and `off` undoes it.
 
 ```bash

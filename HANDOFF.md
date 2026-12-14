@@ -17,6 +17,7 @@ A menu bar dial that sets how warm the Mac may run, from Sleep (5) to Forge (100
 | `heat-check` | One report: temperature, load, memory, simulators, verdict OK / WARM / HOT |
 | Status file | `~/Library/Application Support/WarmthDial/thermal.json`, at least once a minute while the screen is awake |
 | Pace | `warmth pace`: one, steady or full, and how many more jobs fit. `warmth_can_start` gives it too |
+| Fans | Build and Forge: slow fans give 1 more build and thread, fans near their maximum with a chip that gets warmer hold new jobs. Read only, from the SMC. Rules: `FanRules` in `WarmthMenu.swift`; the `warmth` script reads the result from the status file. Measured on an M4 Pro: under load up to 75°C the fans stayed at their slowest, so the extra room is there most of the time |
 | Claude server | `warmth_mcp.py`, local, over stdio, no network. `warmth_can_start` answers `can_build` and `can_boot_simulator` |
 | Build gate | Claude Code hook. Heat and too many builds hold builds. Too many simulators holds only new simulators |
 | Claude follows the dial | Built, OFF by default, its own switch in Settings > General. Too much for the mode: Claude's builds and tests slow down (efficiency cores), then pause one a minute, newest first, never the last one. Room again: they go on. Pausing needs the watchdog. Held jobs queue with `warmth wait`. `warmth jobs` shows it |
@@ -65,7 +66,7 @@ swiftc -O WarmthMenu.swift -o WarmthMenu
 ./install-login-item.sh
 ```
 
-Checks: `./WarmthMenu --test-follow`, `--test-plan`, `--test-safety`, `--test-pace`, `--test-timer`, `--test-look`. `--sheet out.png` draws every pill.
+Checks: `./WarmthMenu --test-fans`, `--test-follow`, `--test-plan`, `--test-safety`, `--test-pace`, `--test-timer`, `--test-look`. `--sheet out.png` draws every pill.
 
 ## Moving the folder
 
@@ -102,7 +103,8 @@ A new app name is a bigger step: the saved settings belong to the name `WarmthMe
 
 ## Known limits
 
-- A macOS update can break the private temperature calls.
+- A macOS update can break the private temperature calls, and the fan keys. Without fan data the limits are the plain ones of the mode.
+- Fans near their maximum were tested with made-up readings only.
 - The gate reads command text. It can miss a hidden command, or hold one that only mentions a build. [CONNECT.md](CONNECT.md) lists what it cannot see.
 - Follow the dial knows a job by its parents: `xcodebuild`, `swift build` or `swift test` under Claude Code. A job that cut the link to Claude (`nohup`, a daemon) and builds through the iOS Simulator tool of Claude Desktop are not seen. A paused test can fail, because its app in the simulator goes on.
 - The rest while the screen sleeps was checked as a rule, not with a real sleeping screen.

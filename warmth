@@ -13,6 +13,7 @@
 #        warmth go             the strict question, the same as `go simulator`: may any heavy job start?
 #        warmth pace           how hard Claude may work in this mode, and how many more jobs fit by number (--json: the same as JSON)
 #                              It counts only. `warmth go` still decides about each job
+#                              In Build and Forge the fans count too: much cooling left = 1 more build and thread, almost none left while the chip gets warmer = hold
 #        warmth wait KIND      wait until `warmth go KIND` says yes, then end with exit 0. Claude runs it in the background, so its end wakes Claude.
 #                              First come, first served. After about 2 hours without room: exit 3
 #        warmth jobs           which jobs of Claude are slowed or paused now, and which simulators Claude started
@@ -70,6 +71,24 @@ F
 # eval, not source <(...): macOS bash 3.2 reads nothing from a sourced <(...). Digits only, so it is safe.
 eval "$(grep -E '^(level|enabled|max_chip_c|max_threads|max_simulators|max_builds|timer_from|timer_until|timer_then)=[0-9]+$' "$file")"
 
+# The fans, from the app's status file: the app looks at them all the time, and only that shows if the chip gets warmer. The rules are in WarmthMenu.swift, FanRules.
+# Build and Forge only. Over 75 s old, another mode, no app or a broken file: unknown, and then the fans change nothing.
+fan_count=null fan_rpm=null fan_max_rpm=null fan_headroom=null fan_state=unknown fan_bonus=0
+fans() { # [chipC]: adds the bonus to max_threads and max_builds. With a chip reading from now, the bonus ends less than 5 C under the limit
+  local f more
+  f=$(/usr/bin/jq -r --argjson now "$(date +%s)" --argjson level "$level" --argjson on "$enabled" '
+    ($now - (.timestamp | fromdateiso8601)) as $age
+    | select($age >= -5 and $age <= 75 and .level == $level and .enabled == ($on == 1) and (.fan_count | type) == "number"
+             and (.fan_state | IN("room", "normal", "hold")) and (.fan_headroom | type) == "number")
+    | [.fan_count, (.fan_rpm | tojson), (.fan_max_rpm | tojson), .fan_headroom, .fan_state, (if .fan_bonus == 1 and .fan_state == "room" then 1 else 0 end)] | map(tostring) | join(" ")' \
+    "$support/thermal.json" 2>/dev/null) && [[ -n $f ]] || return 0
+  read -r fan_count fan_rpm fan_max_rpm fan_headroom fan_state more <<< "$f"
+  [[ $enabled == 1 && ( $level == 75 || $level == 100 ) ]] || { fan_state=normal; return 0; }
+  if [[ $more == 1 && ${1:-0} != "?" ]] && awk -v a="${1:-0}" -v b="$max_chip_c" 'BEGIN{exit !(a<=b-5)}'; then
+    fan_bonus=1; max_threads=$(( max_threads + 1 )); max_builds=$(( max_builds + 1 ))
+  elif [[ $fan_state == room ]]; then fan_state=normal; fi
+}
+
 live() { # prints: chipC thermal
   [[ -x "$dir/sensors" ]] || swiftc -O "$dir/sensors.swift" -o "$dir/sensors" >/dev/null 2>&1
   "$dir/sensors" 2>/dev/null | awk '$1=="chip"{c=$2} $1=="thermal"{t=$2} END{print (c==""?"?":c), (t==""?"unknown":t)}'
@@ -81,7 +100,7 @@ mode_name() {
 
 pace() { # [--json]: one = one heavy job at a time, steady = up to the limits when the work needs it, full = use the room
   local pace=steady mode sims builds jobs boots advice
-  mode=$(mode_name)
+  mode=$(mode_name); fans
   sims=$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)
   builds=$(pgrep -x xcodebuild | wc -l)
   jobs=$(( max_builds - builds )); (( $(paused_jobs) == 0 )) || jobs=0   # paused ones go on first
@@ -110,7 +129,7 @@ pace() { # [--json]: one = one heavy job at a time, steady = up to the limits wh
 json() { # the fields of the app's status file, from live sensors
   local chip thermal mode safety=ok on=false pid until=null after=null
   read -r chip thermal < <(live)
-  mode=$(mode_name)
+  mode=$(mode_name); fans "$chip"
   [[ $enabled == 1 ]] && on=true
   if [[ $on == true ]] && (( ${timer_until:-0} > 0 )); then until="\"$(date -u -r "$timer_until" +%Y-%m-%dT%H:%M:%SZ)\""; after=${timer_then:-0}; fi
   # One reading, no waiting for three like the app does.
@@ -120,9 +139,10 @@ json() { # the fields of the app's status file, from live sensors
   [[ $thermal == serious || $thermal == critical ]] && safety=danger
   [[ -s "$HOME/Library/Application Support/WarmthDial/pause.json" ]] && safety=paused
   pid=$(pgrep -x WarmthMenu | head -1)
-  printf '{"schema":1,"timestamp":"%s","max_age_s":90,"enabled":%s,"level":%d,"mode":"%s","chip_temp_c":%s,"chip_limit_c":%d,"thermal_state":"%s","max_threads":%d,"max_simulators":%d,"max_builds":%d,"simulators_booted":%d,"xcodebuild_running":%d,"safety":"%s","mode_until":%s,"mode_after":%s,"app_pid":%d}\n' \
+  printf '{"schema":1,"timestamp":"%s","max_age_s":90,"enabled":%s,"level":%d,"mode":"%s","chip_temp_c":%s,"chip_limit_c":%d,"thermal_state":"%s","max_threads":%d,"max_simulators":%d,"max_builds":%d,"simulators_booted":%d,"xcodebuild_running":%d,"safety":"%s","mode_until":%s,"mode_after":%s,"fan_count":%s,"fan_rpm":%s,"fan_max_rpm":%s,"fan_headroom":%s,"fan_state":"%s","fan_bonus":%d,"app_pid":%d}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$on" "$level" "$mode" "$chip" "$max_chip_c" "$thermal" "$max_threads" "$max_simulators" "$max_builds" \
-    "$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)" "$(pgrep -U "$(id -u)" -x xcodebuild | wc -l)" "$safety" "$until" "$after" "${pid:-0}"
+    "$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)" "$(pgrep -U "$(id -u)" -x xcodebuild | wc -l)" "$safety" "$until" "$after" \
+    "$fan_count" "$fan_rpm" "$fan_max_rpm" "$fan_headroom" "$fan_state" "$fan_bonus" "${pid:-0}"
 }
 
 paused_jobs() { # how many of Claude's jobs the app holds still. Without the app nothing counts as paused: the watchdog lets them go on
@@ -240,6 +260,8 @@ case ${1:-} in
        [[ $enabled == 1 ]] || { echo "ok: the warmth limit is off"; exit 0; }
        [[ $thermal == serious || $thermal == critical ]] && hold "thermal state $thermal: no new heavy jobs, wait until the Mac cools down"
        [[ $chip != "?" ]] && awk -v a="$chip" -v b="$max_chip_c" 'BEGIN{exit !(a>=b)}' && hold "chip $chip C, limit $max_chip_c C: no new heavy jobs, wait until it cools down"
+       fans "$chip"
+       [[ $fan_state == hold ]] && hold "fans near their maximum and the chip gets warmer ($chip C): no new heavy jobs, wait until it stops"
        sims=$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)   # one per booted simulator, and much cheaper than asking simctl
        builds=$(pgrep -x xcodebuild | wc -l | tr -d ' ')
        paused=$(paused_jobs)
@@ -262,8 +284,13 @@ case ${1:-} in
   pace) pace "${2:-}" ;;
   ""|status) [[ ${2:-} == --json ]] && { json; exit 0; }
        read -r chip thermal < <(live)
+       fans "$chip"
        state=off; [[ $enabled == 1 ]] && state=on
        echo "Warmth $level ($state): chip may reach ${max_chip_c}°C, $max_threads threads, $max_simulators simulators, $max_builds builds."
-       echo "Now: chip ${chip}°C, thermal $thermal." ;;
+       echo "Now: chip ${chip}°C, thermal $thermal."
+       case $fan_state in
+         unknown) ;;
+         *) echo "Fans: $(awk -v h="$fan_headroom" 'BEGIN{printf "%.0f", h*100}')% of their cooling is left.$( (( fan_bonus )) && echo " That gives 1 more build and thread, counted above.")$([[ $fan_state == hold ]] && echo " The chip gets warmer: no new jobs now.")" ;;
+       esac ;;
   *) echo "usage: warmth [status [--json]|set N|timer SEC THEN|timer off|on|off|table|pace [--json]|limits|go [build|simulator|thread]|wait KIND|jobs]" >&2; exit 2 ;;
 esac

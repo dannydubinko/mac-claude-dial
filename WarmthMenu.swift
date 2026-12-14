@@ -274,6 +274,83 @@ func readSensors() -> (chip: Double?, thermal: String) {
     return (chip?.rounded(), state)
 }
 
+// ---- Fans, read only. This file only reads keys of the SMC: it has no write command, so it can never control a fan. ----
+struct Fans: Equatable {
+    var rpm: [Double], low: [Double], high: [Double]   // one of each per fan
+    // How much cooling is left, 0 to 1: 1 = all fans at their slowest, 0 = a fan at its maximum. The fan with the least left counts.
+    var headroom: Double? { zip(rpm, zip(low, high)).map { min(1, max(0, ($1.1 - $0) / ($1.1 - $1.0))) }.min() }
+}
+var smc: io_connect_t = 0
+func readFans() -> Fans? {   // nil: no fans, or one value is missing or strange
+    if smc == 0 {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        guard IOServiceOpen(service, mach_task_self_, 0, &smc) == kIOReturnSuccess else { smc = 0; return nil }
+    }
+    // One 80-byte block in and out: key at 0, size at 28, type at 32, result at 40, command at 42 (9 = info, 5 = read), value at 48.
+    func ask(_ key: String, _ command: UInt8, size: UInt32 = 0) -> [UInt8]? {
+        var send = [UInt8](repeating: 0, count: 80), got = send, n = got.count
+        send.withUnsafeMutableBytes {
+            $0.storeBytes(of: key.utf8.reduce(0) { $0 << 8 | UInt32($1) }, toByteOffset: 0, as: UInt32.self)
+            $0.storeBytes(of: size, toByteOffset: 28, as: UInt32.self); $0[42] = command
+        }
+        return IOConnectCallStructMethod(smc, 2, send, send.count, &got, &n) == kIOReturnSuccess && got[40] == 0 ? got : nil
+    }
+    func value(_ key: String) -> Double? {
+        guard let info = ask(key, 9) else { return nil }
+        let size = info.withUnsafeBytes { $0.load(fromByteOffset: 28, as: UInt32.self) }, type = info.withUnsafeBytes { $0.load(fromByteOffset: 32, as: UInt32.self) }
+        guard let d = ask(key, 5, size: size) else { return nil }
+        if type == 0x75693820, size == 1 { return Double(d[48]) }                                                               // "ui8 "
+        if type == 0x666c7420, size == 4 { return Double(d.withUnsafeBytes { $0.load(fromByteOffset: 48, as: Float.self) }) }   // "flt "
+        return nil
+    }
+    func all() -> Fans? {
+        guard let n = value("FNum"), (1...8).contains(n) else { return nil }
+        var f = Fans(rpm: [], low: [], high: [])
+        for i in 0..<Int(n) {
+            guard let a = value("F\(i)Ac"), let l = value("F\(i)Mn"), let h = value("F\(i)Mx"), l >= 0, h > l, h < 20000, a >= 0, a < h * 1.5 else { return nil }
+            f.rpm.append(a); f.low.append(l); f.high.append(h)
+        }
+        return f
+    }
+    let f = all()
+    if f == nil { IOServiceClose(smc); smc = 0 }   // connect again next time
+    return f
+}
+
+// ---- What the fans change in the limits, without side effects. `WarmthMenu --test-fans` checks the rules. ----
+// Build and Forge only. Much cooling left for a minute: one more build and thread. Almost none left while the chip gets warmer: no new jobs.
+// The mode's chip limit and the thermal state of macOS always win, and without fan data nothing changes.
+enum FanState: String { case room, normal, hold, unknown }
+struct FanRules {
+    static let levels = [75, 100]
+    var room = SafetyRules.Streak(), steady = SafetyRules.Streak(), heats = SafetyRules.Streak()
+    var state = FanState.unknown, level = 0, limit = 0, lastAt = Date.distantPast
+    var past: [(at: Date, chip: Double)] = []
+    var bonus: Int { state == .room ? 1 : 0 }
+    // Two averages, so one jumpy reading does not count: the last 30 s against the minute before.
+    func warming(_ at: Date) -> Bool {
+        let new = past.filter { at.timeIntervalSince($0.at) < 30 }.map(\.chip), old = past.filter { at.timeIntervalSince($0.at) >= 30 }.map(\.chip)
+        guard !new.isEmpty, !old.isEmpty else { return false }
+        return new.reduce(0, +) / Double(new.count) - old.reduce(0, +) / Double(old.count) >= 2
+    }
+    mutating func step(_ headroom: Double?, chip: Double?, thermal: String, level: Int, limit: Int?, at: Date) -> FanState {
+        guard let h = headroom, let c = chip, (10...110).contains(c) else { self = FanRules(); return .unknown }
+        guard let limit, Self.levels.contains(level) else { self = FanRules(); state = .normal; return .normal }
+        if level != self.level || limit != self.limit || !(0...75).contains(at.timeIntervalSince(lastAt)) { self = FanRules(); state = .normal }   // a new mode or a long gap: earn it again
+        self.level = level; self.limit = limit; lastAt = at
+        past = past.filter { at.timeIntervalSince($0.at) < 90 } + [(at, c)]
+        let l = Double(limit), up = warming(at)
+        room.add(h >= 0.5 && c <= l - 5 && thermal == "nominal", at)
+        heats.add(h < 0.15 && c >= l - 15 && up, at); steady.add(!up, at)
+        if state == .room, h < 0.3 || c > l - 5 || thermal != "nominal" { state = .normal }
+        if state == .hold, h >= 0.3 || steady.holds(at, for: 60) { state = .normal }
+        if state == .normal { if heats.count >= 2 { state = .hold } else if room.holds(at, for: 60) { state = .room } }
+        return state
+    }
+}
+
 // ---- Safety rules, without side effects. `WarmthMenu --test-safety` checks them. ----
 enum Stage: Int, Comparable {
     case ok, warm, hot, danger
@@ -312,8 +389,9 @@ struct FollowRules {
     var over = SafetyRules.Streak(), room = SafetyRules.Streak()
     var limit: Int?, cap = 0, lastAt = Date.distantPast, actedAt = Date.distantPast, relaxedAt = Date.distantPast
     var calm = 60.0   // how long it must be cool before work grows again. Doubles when that was too early, so it does not swing.
+    // extra: the room that the fans give. It is not part of cap, because only a turn of the dial may start work at once.
     // jobs: oldest first. others: builds that Claude did not start; they count, but nothing touches them. limit is nil while the warmth limit is off.
-    mutating func step(_ jobs: [JobState], others: Int = 0, chip: Double?, serious: Bool = false, limit: Int?, cap: Int, canPause: Bool = true, at: Date) -> [JobState] {
+    mutating func step(_ jobs: [JobState], others: Int = 0, chip: Double?, serious: Bool = false, limit: Int?, cap: Int, extra: Int = 0, canPause: Bool = true, at: Date) -> [JobState] {
         guard let limit else { self = FollowRules(); return jobs.map { _ in .normal } }
         let raised = self.limit.map { limit > $0 || cap > self.cap } ?? false
         let changed = self.limit != nil && (limit != self.limit || cap != self.cap)
@@ -324,7 +402,7 @@ struct FollowRules {
         let hot = serious || (chip ?? 0) > Double(limit)
         over.add(hot, at); room.add(!serious && (chip ?? 0) <= Double(limit - 5), at)
         var out = jobs
-        let allowed = max(1, cap - others)
+        let allowed = max(1, cap + extra - others)
         var running: Int { out.filter { $0 != .paused }.count }
         func start(_ state: JobState, upTo n: Int) { while running < n, let i = out.firstIndex(of: .paused) { out[i] = state } }
         if raised, !hot {
@@ -432,12 +510,19 @@ final class Engine {
         let next = rules.step(chip, thermal, limit: s.on ? s.chipMax : nil, at: now)
         if next != stage { log("stage \(next.word): chip \(chip.map { String(Int($0)) } ?? "?")C, limit \(s.chipMax)C, thermal \(thermal)") }
         stage = next
+        let f = fakeTemp == nil ? readFans() : environment["WARMTH_FAKE_FANS"].flatMap(Double.init).map { Fans(rpm: [$0], low: [2000], high: [8000]) }
+        lock.lock()
+        let was = fans.state, after = fans.step(f?.headroom, chip: chip, thermal: thermal, level: s.level, limit: s.on ? s.chipMax : nil, at: now); fan = f
+        lock.unlock()
+        if was != after { log("fans \(after.rawValue): \(f?.headroom.map { String(Int($0 * 100)) } ?? "?")% cooling left, chip \(chip.map { String(Int($0)) } ?? "?")C, limit \(s.chipMax)C") }
         if prefs.bool(forKey: "safetyActions") { act(now, allowed: s.sims) }
         follow(now, chip, thermal, s)
         let builds = writeStatus(chip, thermal)
         self.next(chip, thermal, builds: builds, limit: s.on ? s.chipMax : nil)
         DispatchQueue.main.async { self.publish(chip, thermal) }
     }
+    var fans = FanRules(), fan: Fans?   // use both with the lock held
+    var fanBonus: Int { lock.lock(); defer { lock.unlock() }; return readState().on && readState().level == fans.level ? fans.bonus : 0 }
     var lastSwitch: [String: Any]?   // the last time a mode's time ended
     func switched(_ from: Int, _ to: Int) {
         lock.lock(); defer { lock.unlock() }
@@ -449,12 +534,15 @@ final class Engine {
         let heavy = myProcesses(["launchd_sim", "xcodebuild"]), builds = heavy.filter { $0.name == "xcodebuild" }.count   // one launchd_sim per booted simulator
         lock.lock(); defer { lock.unlock() }
         if closing && !last { return builds }
+        let known = !last && fan != nil, more = known && s.on && s.level == fans.level ? fans.bonus : 0   // the file has the limits that count now, with the extra room
         var status: [String: Any] = [
             "schema": 1, "max_age_s": maxAge,
             "enabled": s.on, "level": s.level, "mode": modes.first { $0.value == s.level }?.name ?? "custom",
             "chip_temp_c": chip.map { $0 as Any } ?? NSNull(), "chip_limit_c": s.chipMax,
             "thermal_state": ["nominal", "fair", "serious", "critical"].contains(thermal) ? thermal : "unknown",
-            "max_threads": s.threads, "max_simulators": s.sims, "max_builds": s.builds,
+            "max_threads": s.threads + more, "max_simulators": s.sims, "max_builds": s.builds + more,
+            "fan_count": known ? fan!.rpm.count as Any : NSNull(), "fan_rpm": known ? fan!.rpm.map { Int($0 / 250) * 250 } as Any : NSNull(), "fan_max_rpm": known ? fan!.high.map { Int($0) } as Any : NSNull(),
+            "fan_state": known ? fans.state.rawValue : "unknown", "fan_bonus": more,
             "simulators_booted": heavy.count - builds, "xcodebuild_running": builds,
             "safety": safetyWord, "claude_slow": jobs.filter { $0.state == .slow }.count, "claude_paused": jobs.filter { $0.state == .paused }.count,
             "mode_until": runs ? stamps.string(from: Date(timeIntervalSince1970: Double(t!.until))) as Any : NSNull(),
@@ -464,6 +552,9 @@ final class Engine {
         let now = Date(), same = written?.isEqual(to: status) == true, age = now.timeIntervalSince(writtenAt)
         if same, !last, (0..<50).contains(age), !prefs.bool(forKey: "safetyActions"), pausedUntil == nil, !jobs.contains(where: { $0.state != .normal }), access(statusFile, F_OK) == 0 { return builds }
         let plain = status as NSDictionary
+        // Fans never stand still, so above they count in steps of 250. The file gets the real numbers.
+        status["fan_rpm"] = known ? fan!.rpm.map { Int($0) } as Any : NSNull()
+        status["fan_headroom"] = known ? fan!.headroom.map { NSDecimalNumber(string: String(format: "%.2f", $0)) } as Any : NSNull()
         status["timestamp"] = stamps.string(from: now)
         if writePrivate(statusFile, status) { written = plain; writtenAt = now }
         return builds
@@ -552,7 +643,7 @@ final class Engine {
 
     // ---- Follow the dial: Claude's own jobs shrink to what the mode allows, and grow again. Not a safety action: it has its own switch, off by default. ----
     struct Job { let root: Proc; var state = JobState.normal; var since = Date() }
-    var followRules = FollowRules(), jobs: [Job] = [], freeUntil = Date.distantPast, simsAt = Date.distantPast, simsOver: Date?
+    var followRules = FollowRules(), jobs: [Job] = [], freeUntil = Date.distantPast, fanExtra = 0, fanLevel = 0, simsAt = Date.distantPast, simsOver: Date?
     var following: String {   // one line for the menu
         lock.lock(); defer { lock.unlock() }
         let slow = jobs.filter { $0.state == .slow }.count, paused = jobs.filter { $0.state == .paused }.count
@@ -574,8 +665,11 @@ final class Engine {
         next.sort { ($0.root.startS, $0.root.startUS) < ($1.root.startS, $1.root.startUS) }
         // Sleep, Hush and Lap mean one heavy job, also with a higher limit of your own. The same rule as `warmth pace`.
         let cap = s.level < 50 ? 1 : s.builds
+        // The extra build that the fans gave may end, but then a running job is not paused for it. It stays allowed until it is gone, or the dial moves.
+        if fans.bonus > 0 { fanExtra = fans.bonus } else if tops.count <= cap || s.level != fanLevel || !s.on { fanExtra = 0 }
+        fanLevel = s.level
         let want = followRules.step(next.map(\.state), others: tops.count - next.count, chip: chip, serious: thermal == "serious" || thermal == "critical",
-                                    limit: s.on ? s.chipMax : nil, cap: cap, canPause: FileManager.default.fileExists(atPath: watchdogPlist), at: now)
+                                    limit: s.on ? s.chipMax : nil, cap: cap, extra: fanExtra, canPause: FileManager.default.fileExists(atPath: watchdogPlist), at: now)
         let before = next.map(\.state)
         for i in next.indices where next[i].state != want[i] { next[i].state = want[i]; next[i].since = now }
         jobs = next
@@ -829,15 +923,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func updateDial() {
         func put<T: Equatable>(_ k: ReferenceWritableKeyPath<Dial, T>, _ v: T) { if dial[keyPath: k] != v { dial[keyPath: k] = v } }
-        let v = readValues(), s = readState(v), now = Date(), t = readTimer(v) ?? ModeTimer()
+        let v = readValues(), s = readState(v), now = Date(), t = readTimer(v) ?? ModeTimer(), more = engine.fanBonus
         put(\.level, s.level); put(\.on, s.on); put(\.chip, Int(chip))
-        put(\.now, Limits(chip: s.chipMax, threads: s.threads, sims: s.sims, builds: s.builds))
+        put(\.now, Limits(chip: s.chipMax, threads: s.threads + more, sims: s.sims, builds: s.builds + more))
         put(\.schedule, week.summary(at: now))
         put(\.timed, s.on && t.until > 0); put(\.picked, t.until > 0 ? t.until - t.from : 0)
         put(\.done, t.done(now)); put(\.left, t.left(now)); put(\.after, modeName(goBack(s.level, t.until > 0 ? t.then : nil)))
     }
     func rebuildMenu() {
-        let s = readState()
+        let s = readState(), more = engine.fanBonus
         menu.removeAllItems()
         func add(_ title: String, _ action: Selector?, _ key: String = "") -> NSMenuItem {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: key); i.target = self; menu.addItem(i); return i
@@ -850,7 +944,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         _ = add("Now: chip \(chip)°C, thermal \(thermal)", nil)
-        _ = add("Allowed: \(plural(s.threads, "thread")), \(plural(s.sims, "simulator")), \(plural(s.builds, "build"))", nil)
+        _ = add("Allowed: \(plural(s.threads + more, "thread")), \(plural(s.sims, "simulator")), \(plural(s.builds + more, "build"))", nil)
         if prefs.bool(forKey: "followDial") { _ = add("Claude: \(engine.following)", nil) }
         menu.addItem(.separator())
         let icons = NSMenu()
@@ -1589,12 +1683,12 @@ if CommandLine.arguments.contains("--test-safety") {
 if CommandLine.arguments.contains("--test-follow") {
     // Plays readings 10 s apart and returns the states as text after each, such as "nsp". One letter for each job, oldest first.
     struct Play {
-        var r = FollowRules(), jobs: [JobState], t = Date(timeIntervalSince1970: 0)
+        var r = FollowRules(), jobs: [JobState], t = Date(timeIntervalSince1970: 0), extra = 0
         init(_ n: Int) { jobs = Array(repeating: .normal, count: n) }
         var text: String { jobs.map { String($0.rawValue.first!) }.joined() }
         mutating func go(_ seconds: Int, _ chip: Double?, limit: Int?, cap: Int, others: Int = 0, canPause: Bool = true, every: Int = 10) -> [String] {
             stride(from: 0, to: seconds, by: every).map { _ in
-                jobs = r.step(jobs, others: others, chip: chip, limit: limit, cap: cap, canPause: canPause, at: t); t += Double(every); return text
+                jobs = r.step(jobs, others: others, chip: chip, limit: limit, cap: cap, extra: extra, canPause: canPause, at: t); t += Double(every); return text
             }
         }
     }
@@ -1631,7 +1725,61 @@ if CommandLine.arguments.contains("--test-follow") {
     check("no sensor: only the number of jobs counts", g.go(600, nil, limit: 58, cap: 1).last == "np")
     var h = Play(2); _ = h.go(30, 85, limit: 90, cap: 2); _ = h.go(200, 85, limit: 58, cap: 1)
     check("dial up, but too warm for the new mode: nothing starts yet", h.go(10, 85, limit: 78, cap: 2) == ["sp"])
+    var i = Play(4); i.extra = 1
+    check("Forge with room from the fans: four jobs at full speed", i.go(300, 70, limit: 90, cap: 3).allSatisfy { $0 == "nnnn" })
+    i.extra = 0
+    check("without that room the fourth is slowed, then paused: so the app keeps it while the job runs", i.go(120, 70, limit: 90, cap: 3).last == "nnnp" || i.text == "sssp")
+    var k = Play(2); _ = k.go(50, 85, limit: 78, cap: 2); k.extra = 1
+    check("room from the fans does not end a slow-down at once", k.go(10, 72, limit: 78, cap: 2) == ["ss"])
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
+    exit(checks.allSatisfy(\.1) ? 0 : 1)
+}
+// Debug: `WarmthMenu --test-fans` checks what the fans change, reads the real fans once, and quits.
+if CommandLine.arguments.contains("--test-fans") {
+    struct Play {
+        var r = FanRules(), t = Date(timeIntervalSince1970: 0), chip = 60.0
+        mutating func go(_ seconds: Int, _ room: Double?, _ chip: Double?, rise: Double = 0, thermal: String = "nominal", level: Int = 100, limit: Int? = 90, every: Int = 10) -> [FanState] {
+            var c = chip
+            return stride(from: 0, to: seconds, by: every).map { _ in
+                defer { t += Double(every); c = c.map { $0 + rise } }
+                return r.step(room, chip: c, thermal: thermal, level: level, limit: limit, at: t)
+            }
+        }
+    }
+    var checks: [(String, Bool)] = []
+    func check(_ name: String, _ ok: Bool) { checks.append((name, ok)) }
+    check("headroom: the fan with the least left counts", Fans(rpm: [2000, 6500], low: [2000, 2000], high: [8000, 8000]).headroom == 0.25)
+    check("headroom stays between 0 and 1", Fans(rpm: [1900], low: [2000], high: [8000]).headroom == 1 && Fans(rpm: [8100], low: [2000], high: [8000]).headroom == 0)
+    var a = Play(); let up = a.go(120, 0.9, 80)
+    check("slow fans, warm chip: room after 60 s, not sooner", up[5] == .normal && up[6] == .room && up.last == .room && a.r.bonus == 1)
+    check("between 0.3 and 0.5 the room stays", a.go(300, 0.35, 80).allSatisfy { $0 == .room })
+    check("under 0.3 it ends at once", a.go(10, 0.29, 80) == [.normal])
+    check("between 0.3 and 0.5 it does not come back", a.go(300, 0.45, 80).allSatisfy { $0 == .normal })
+    var b = Play(); _ = b.go(90, 0.9, 80)
+    check("less than 5 C under the limit: the room ends", b.go(10, 0.9, 86) == [.normal])
+    _ = b.go(90, 0.9, 80)
+    check("macOS says fair: the room ends", b.go(10, 0.9, 80, thermal: "fair") == [.normal])
+    for m in [5, 15, 35, 55, 80] { var c = Play(); check("level \(m): the fans change nothing", (c.go(300, 1, 40, level: m, limit: 68) + c.go(300, 0, 55, rise: 1, level: m, limit: 68)).allSatisfy { $0 == .normal }) }
+    var d = Play(); check("Build mode: room under 73 C", d.go(120, 0.9, 72, level: 75, limit: 78).last == .room)
+    check("a new mode must earn its room again", d.go(50, 0.9, 72, level: 100, limit: 90).allSatisfy { $0 == .normal })
+    var e = Play(); let hot = e.go(120, 0.05, 76, rise: 1)
+    check("fans near their maximum and the chip gets warmer: hold", hot.contains(.hold) && hot.last == .hold)
+    let flat = e.go(200, 0.05, 88)
+    check("the chip stays the same for a minute: the hold ends, and not at once", flat[0] == .hold && flat[5] == .hold && flat.last == .normal && zip(flat, flat.dropFirst()).filter { $0 != $1 }.count == 1)
+    _ = e.go(10, 0.5, 60); var f = Play(); _ = f.go(120, 0.05, 76, rise: 1)
+    check("the fans have room again: the hold ends", f.go(10, 0.3, 88) == [.normal])
+    var g = Play(); check("fans near their maximum, steady chip: no hold", g.go(600, 0.05, 80).allSatisfy { $0 == .normal })
+    var h = Play(); check("fans near their maximum, but the chip is cool: no hold", h.go(120, 0.05, 50, rise: 1).allSatisfy { $0 == .normal })
+    var i = Play(); check("a chip that jumps 2 C up and down: no hold", (0..<60).flatMap { i.go(10, 0.05, $0 % 2 == 0 ? 80 : 82) }.allSatisfy { $0 == .normal })
+    var j = Play(); _ = j.go(90, 0.9, 80)
+    check("no fan data or no chip sensor: unknown, no bonus", j.go(10, nil, 80) == [.unknown] && j.r.bonus == 0 && j.go(10, 0.9, nil) == [.unknown])
+    var k = Play(); _ = k.go(90, 0.9, 80); k.t += 100
+    check("a long gap: the Mac slept, the room starts again", k.go(10, 0.9, 80) == [.normal])
+    var l = Play(); check("limit off: no bonus", l.go(300, 0.9, 60, limit: nil).allSatisfy { $0 == .normal })
+    var m = Play(); check("readings 60 s apart, on battery: room too", m.go(300, 0.9, 50, every: 60).last == .room)
+    for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
+    let t0 = DispatchTime.now(), first = readFans(), t1 = DispatchTime.now(); _ = readFans(); let t2 = DispatchTime.now()
+    print("Fans now:", first.map { "\($0.rpm.map { Int($0) }) RPM, \(Int(($0.headroom ?? 0) * 100))% cooling left" } ?? "no data", "(\((t1.uptimeNanoseconds - t0.uptimeNanoseconds) / 1000) µs, then \((t2.uptimeNanoseconds - t1.uptimeNanoseconds) / 1000) µs)")
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
 // Debug: `WarmthMenu --test-pace` checks how often the app looks at the Mac and quits.
