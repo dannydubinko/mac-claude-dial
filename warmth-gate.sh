@@ -68,12 +68,14 @@ if [[ $? != 1 ]]; then   # only a clear "hold" blocks
 fi
 queue="run \`$warmth wait $kind\` with run_in_background: it ends when there is room and wakes you, then run this command again"
 rule=$(head -1 "$said")
+name=Build; [[ $kind != simulator ]] || name=Simulator
+tell="When it is in the queue, tell the user in these words: \"$name in queue · ${rule:-Mac is busy}\""
 
 if [[ $rule == simulators* ]]; then
-  echo "Warmth: hold. $rule. Use a booted simulator, or shut down one you started yourself. Run a build as its own command. Only when you must have a new one: $queue. Do not go around this hold; if it lasts, tell the user." >&2
+  echo "Warmth: hold. $rule. Use a booted simulator, or shut down one you started yourself. Run a build as its own command. Only when you must have a new one: $queue. $tell. Do not go around this hold; if it lasts, tell the user." >&2
   exit 2
 fi
 # Say why, so Claude knows if waiting helps. Without an answer the message is the same, only without numbers.
 why=$(/usr/bin/perl -e 'alarm 1; exec @ARGV' "$warmth" status --json 2>/dev/null | /usr/bin/jq -r '"chip \(.chip_temp_c) of \(.chip_limit_c) C, \(.simulators_booted) simulators (\(.max_simulators | if . >= 99 then "no fixed limit" else "limit \(.)" end)), \(.xcodebuild_running) builds (\(.max_builds | if . >= 99 then "no fixed limit" else "limit \(.)" end))"' 2>/dev/null)
-echo "Warmth: hold. ${rule:-No new heavy job now}${why:+ ($why)}. Do not poll. Queue it: $queue. Do light work until then. Do not go around this hold; if it lasts, tell the user." >&2
+echo "Warmth: hold. ${rule:-No new heavy job now}${why:+ ($why)}. Do not poll. Queue it: $queue. $tell. Do light work until then. Do not go around this hold; if it lasts, tell the user." >&2
 exit 2

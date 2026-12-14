@@ -114,7 +114,7 @@ recent_start() { # [claim KIND]: prints why a new build or simulator must wait, 
     my ($file, $busy, $gap, $kind) = @ARGV; exit if !$gap;
     if ($kind) { open(F, "+>>", $file) or exit; flock(F, LOCK_EX) } else { open(F, "<", $file) or exit; flock(F, LOCK_SH) }
     seek(F, 0, 0); my ($at, $what) = split(" ", <F> // ""); my $age = time - ($at // 0);
-    if ($age >= 0 && $age < $gap && ($age < 10 || $busy || $what eq "simulator")) { print "a $what started $age s ago: in Forge wait about a minute between two starts"; exit }
+    if ($age >= 0 && $age < $gap && ($age < 10 || $busy || $what eq "simulator")) { print "a $what started $age s ago, next start in " . ($gap - $age) . " s"; exit }
     if ($kind) { truncate(F, 0); print F time, " $kind\n" }' "$support/last-start" "$busy" "${WARMTH_START_GAP:-60}" "${2:-}" 2>/dev/null
 }
 
@@ -174,7 +174,8 @@ paused_jobs() { # how many of Claude's jobs the app holds still. Without the app
 }
 
 wait_for() { # KIND: one ticket for each waiter, the oldest goes first, and the next one only a minute later, when the first job counts
-  local kind=$1 q="$support/queue" other pid said first end=$(( SECONDS + ${WARMTH_WAIT_MAX:-6600} ))
+  local kind=$1 q="$support/queue" other pid said first told= name end=$(( SECONDS + ${WARMTH_WAIT_MAX:-6600} ))
+  case $kind in build) name=Build ;; simulator) name=Simulator ;; *) name=Worker ;; esac
   (umask 077; mkdir -p "$q")
   ticket="$q/$kind.$(date +%s).$$"; : > "$ticket" || exit 2   # not local: the EXIT trap needs it
   trap 'rm -f "$ticket"' EXIT; trap 'exit 4' TERM INT HUP
@@ -189,7 +190,8 @@ wait_for() { # KIND: one ticket for each waiter, the oldest goes first, and the 
     if (( first )) && (( $(date +%s) - $(cat "$q/last" 2>/dev/null || echo 0) >= ${WARMTH_WAIT_GAP:-60} )) && said=$("$dir/warmth" go "$kind"); then
       date +%s > "$q/last"; echo "$said. There is room now: start the $kind at once."; exit 0
     fi
-    (( SECONDS < end )) || { echo "still no room for a $kind: ${said:-others wait too}. Run \`warmth wait $kind\` again and tell the user."; exit 3; }
+    [[ -n $told ]] || { told=1; echo "$name in queue · ${said:-other jobs go first}"; }   # once: the numbers change all the time
+    (( SECONDS < end )) || { echo "No room yet for a $kind · ${said:-other jobs go first}. Run \`warmth wait $kind\` again and tell the user."; exit 3; }
     sleep "${WARMTH_WAIT_STEP:-20}"
   done
 }
@@ -277,19 +279,21 @@ case ${1:-} in
          table | awk -v no="$no_limit" '{for(i=3;i<=5;i++) if($i>=no) $i="any"; printf "%-6s %-4s C    %-8s %-11s %s\n",$1,$2,$3,$4,$5}' ;;
   go)  what=${2:-simulator} start=${3:-}
        [[ $what == build || $what == simulator || $what == thread ]] && [[ -z $start || $start == --start ]] || { echo "usage: warmth go [build|simulator|thread] [--start]" >&2; exit 2; }
-       hold() { echo "$1"; exit 1; }
+       # Only the reason, in words for the user. `wait` and the gate put "Build in queue" before it: here nothing is in a queue yet.
+       hold() { [[ $chip == "?" ]] && echo "$1" || echo "$1 · chip $chip°C"; exit 1; }
        read -r chip thermal < <(live)
        [[ $enabled == 1 ]] || { echo "ok: the warmth limit is off"; exit 0; }
-       [[ $thermal == serious || $thermal == critical ]] && hold "thermal state $thermal: no new heavy jobs, wait until the Mac cools down"
-       [[ $chip != "?" ]] && awk -v a="$chip" -v b="$max_chip_c" 'BEGIN{exit !(a>=b)}' && hold "chip $chip C, limit $max_chip_c C: no new heavy jobs, wait until it cools down"
+       [[ $thermal == serious || $thermal == critical ]] && hold "macOS heat state $thermal"
+       [[ $chip != "?" ]] && awk -v a="$chip" -v b="$max_chip_c" 'BEGIN{exit !(a>=b)}' && { echo "chip $chip of $max_chip_c°C"; exit 1; }
        fans "$chip"
-       [[ $fan_state == hold ]] && hold "fans near their maximum and the chip gets warmer ($chip C): no new heavy jobs, wait until it stops"
+       [[ $fan_state == hold ]] && hold "fans near maximum"
        sims=$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)   # one per booted simulator, and much cheaper than asking simctl
        builds=$(pgrep -x xcodebuild | wc -l | tr -d ' ')
        paused=$(paused_jobs)
-       [[ $what != thread ]] && (( paused > 0 )) && hold "paused jobs $paused: they go on first when there is room"
-       [[ $what != thread ]] && (( builds >= ${max_builds:-99} )) && hold "builds $((builds)) of $max_builds: wait until a build ends"
-       [[ $("$dir/heat-check" --short) == HOT ]] && hold "heat-check says HOT: no new heavy jobs, run heat-check to see why"
+       [[ $what != thread ]] && (( paused > 0 )) && hold "paused jobs $paused, they go first"
+       [[ $what != thread ]] && (( builds >= ${max_builds:-99} )) && hold "$builds of $max_builds builds run"
+       why=$("$dir/heat-check" | sed -n 's/^Verdict  *HOT - [^(]*//p')   # "(load 1.68/core with 5.1 GB swap)"; the line below makes it plain
+       [[ -z $why ]] || hold "$(sed -E 's/^\(|\)$//g; s/load [0-9.]+\/core with ([0-9.]+) GB swap/high load, \1 GB swap/; s/memory free ([0-9]+)%/memory \1% free/' <<< "$why")"
        if [[ $what == thread ]]; then
          (( max_threads >= no_limit )) && echo "ok: no fixed limit on threads" || echo "ok: use at most $max_threads threads in all"; exit 0
        fi
@@ -297,7 +301,7 @@ case ${1:-} in
        # Last, so this line is only shown when a build may start.
        if (( sims >= ${max_simulators:-99} )); then
          full="simulators $((sims)) of $max_simulators: do not boot new ones; builds are allowed"
-         [[ $what == simulator ]] && hold "$full"
+         [[ $what == simulator ]] && hold "simulators $((sims)) of $max_simulators"
          if [[ -n $start ]]; then why=$(recent_start claim "$what"); [[ -z $why ]] || hold "$why"; fi
          echo "ok: $full"; exit 0
        fi

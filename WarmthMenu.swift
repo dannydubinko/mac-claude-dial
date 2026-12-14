@@ -553,7 +553,7 @@ final class Engine {
         let was = fans.state, after = fans.step(f?.headroom, chip: chip, thermal: thermal, level: s.level, limit: s.on ? s.chipMax : nil, at: now); fan = f
         lock.unlock()
         if was != after { log("fans \(after.rawValue): \(f?.headroom.map { String(Int($0 * 100)) } ?? "?")% cooling left, chip \(chip.map { String(Int($0)) } ?? "?")C, limit \(s.chipMax)C") }
-        if prefs.bool(forKey: "safetyActions") { act(now, allowed: s.sims) }
+        if prefs.bool(forKey: "safetyActions") { act(now, allowed: s.sims, "chip \(chip.map { String(Int($0)) } ?? "?") of \(s.chipMax)°C") }
         follow(now, chip, thermal, s)
         let builds = writeStatus(chip, thermal)
         if let f, FanRecord.wanted(f, builds: builds) {
@@ -610,7 +610,7 @@ final class Engine {
     var pausedUntil: Date?, quietUntil = Date.distantPast          // quiet: no new pause for 5 minutes after one
     var lastSims = [Stage: Date]()                                 // the same step at most every 5 minutes
     let simQueue = DispatchQueue(label: "warmth.simulators")
-    func act(_ now: Date, allowed: Int) {
+    func act(_ now: Date, allowed: Int, _ why: String) {
         if stage == .danger { pause(now) }
         if stage >= .hot {
             for p in myProcesses(heavyNames) where p.nice < 10 { if setpriority(PRIO_PROCESS, id_t(p.pid), 10) == 0 { log("lower priority: \(p.name) \(p.pid)") } }
@@ -618,9 +618,9 @@ final class Engine {
         let step = min(stage, .hot)
         guard step >= .warm, now.timeIntervalSince(lastSims[step] ?? .distantPast) >= 300 else { return }
         lastSims[step] = now
-        simQueue.async { self.shutDownSimulators(keep: step == .hot ? 0 : allowed, step) }
+        simQueue.async { self.shutDownSimulators(keep: step == .hot ? 0 : allowed, step, why) }
     }
-    func shutDownSimulators(keep: Int, _ step: Stage) {
+    func shutDownSimulators(keep: Int, _ step: Stage, _ why: String) {
         var booted: [(id: String, at: String)] = []
         if let d = try? JSONSerialization.jsonObject(with: Data(xcrun(["simctl", "list", "devices", "booted", "-j"]).utf8)) as? [String: Any], let all = d["devices"] as? [String: [[String: Any]]] {
             for x in all.values.joined() where x["state"] as? String == "Booted" { if let id = x["udid"] as? String { booted.append((id, x["lastBootedAt"] as? String ?? "")) } }
@@ -630,8 +630,8 @@ final class Engine {
             if fakeTemp != nil { log("test mode, would shut down simulator \(x.id)"); continue }
             log("shut down simulator \(x.id)"); _ = xcrun(["simctl", "shutdown", x.id])
         }
-        let sims = extra.isEmpty ? "" : " Shut down \(plural(extra.count, "simulator"))."
-        tell(step == .hot ? "The Mac is too hot.\(sims) Builds run at low priority." : "The Mac is over its warmth limit.\(sims)")
+        let sims = extra.isEmpty ? "" : " · \(plural(extra.count, "simulator")) shut down"
+        tell((step == .hot ? "Builds at low priority" : "Mac is over its limit") + " · \(why)\(sims)")
     }
     func xcrun(_ args: [String]) -> String {
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun"); p.arguments = args
@@ -666,7 +666,7 @@ final class Engine {
             }
         }
         for p in new where same(p) { kill(p.pid, SIGSTOP); log("paused \(p.name) \(p.pid)") }
-        if first { tell("Danger: the Mac is very hot. Builds are paused for up to 90 seconds.") }
+        if first { tell("Builds paused for up to 90 seconds · macOS heat state is high") }
     }
     func same(_ p: Proc) -> Bool { proc(p.pid).map { $0.startS == p.startS && $0.startUS == p.startUS } ?? false }
     func journal(_ file: String = journalFile) -> [Proc] {
