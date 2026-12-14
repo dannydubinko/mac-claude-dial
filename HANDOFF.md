@@ -18,6 +18,7 @@ A menu bar dial that sets how warm the Mac may run, from Sleep (5) to Forge (100
 | Status file | `~/Library/Application Support/WarmthDial/thermal.json`, at least once a minute while the screen is awake |
 | Pace | `warmth pace`: one, steady or full, and how many more jobs fit. `warmth_can_start` gives it too |
 | Fans | Build and Forge: slow fans give 1 more build and thread, fans near their maximum with a chip that gets warmer hold new jobs. Read only, from the SMC. Rules: `FanRules` in `WarmthMenu.swift`; the `warmth` script reads the result from the status file. Measured on an M4 Pro: under load up to 75°C the fans stayed at their slowest, so the extra room is there most of the time |
+| Fan record | `fans.csv` in the status folder, one line at each reading while a build runs or the fans work, at most 2 MB. Next step: after a few days of work, read it and propose better numbers for `FanRules`. The owner decides |
 | Claude server | `warmth_mcp.py`, local, over stdio, no network. `warmth_can_start` answers `can_build` and `can_boot_simulator` |
 | Build gate | Claude Code hook. Heat and too many builds hold builds. Too many simulators holds only new simulators |
 | Claude follows the dial | Built, OFF by default, its own switch in Settings > General. Too much for the mode: Claude's builds and tests slow down (efficiency cores), then pause one a minute, newest first, never the last one. Room again: they go on. Pausing needs the watchdog. Held jobs queue with `warmth wait`. `warmth jobs` shows it |
@@ -66,7 +67,9 @@ swiftc -O WarmthMenu.swift -o WarmthMenu
 ./install-login-item.sh
 ```
 
-Checks: `./WarmthMenu --test-fans`, `--test-follow`, `--test-plan`, `--test-safety`, `--test-pace`, `--test-timer`, `--test-look`. `--sheet out.png` draws every pill.
+Checks: `./WarmthMenu --test-fans`, `--test-record`, `--test-follow`, `--test-plan`, `--test-safety`, `--test-pace`, `--test-timer`, `--test-look`. `--sheet out.png` draws every pill.
+
+Only one app runs for each home folder (`app.lock`): a second one waits 10 seconds, then ends. An unknown `--` option ends with an error and starts nothing. A test run with made-up readings needs its own `HOME`.
 
 ## Moving the folder
 

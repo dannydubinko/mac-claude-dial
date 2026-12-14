@@ -132,6 +132,8 @@ The app writes `~/Library/Application Support/WarmthDial/thermal.json` when a va
 
 The mode's chip limit and the thermal state of macOS always win. When the extra room ends, only new jobs wait: nothing is paused for it. The file also has `fan_count`, `fan_rpm` and `fan_max_rpm`, one number per fan. While the screen sleeps and "Claude follows the dial" is off, the app rests, so there is no extra room.
 
+**The fan record.** While a build runs or the fans work (headroom under 0.9), the app writes one line at each reading to `~/Library/Application Support/WarmthDial/fans.csv`: time, level, limit, chip, thermal state, fan speeds, headroom, fan state, builds, simulators, load and swap. It has no names of projects or processes and stays on this Mac. At 2 MB the oldest lines go. It is there to find better numbers for the fan rules; the app itself never reads it.
+
 Nothing is connected to Claude until you run one of these. Each one copies your settings file first, and `off` undoes it.
 
 ```bash

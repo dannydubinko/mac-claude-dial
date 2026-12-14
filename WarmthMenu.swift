@@ -351,6 +351,38 @@ struct FanRules {
     }
 }
 
+// ---- Fan record: one line at each reading while a build runs or the fans work, to find better numbers for FanRules later. Local only. ----
+// No names of projects or processes. Over 2 MB the oldest lines go. `WarmthMenu --test-record` checks it.
+struct FanRecord {
+    static let head = "time,level,limit_c,chip_c,thermal,fan_rpm,headroom,fan_state,builds,simulators,load,swap_mb\n"
+    var path = supportDir + "/fans.csv", most = 2_000_000
+    // Fans at rest run a little above their slowest speed, so only under 0.9 they count as working.
+    static func wanted(_ f: Fans?, builds: Int) -> Bool { f?.headroom.map { builds > 0 || $0 < 0.9 } ?? false }
+    static func line(_ at: Date, level: Int, limit: Int?, chip: Double?, thermal: String, fans f: Fans, state: FanState, builds: Int, sims: Int, load: Double, swap: Int?) -> String {
+        [stamps.string(from: at), String(level), limit.map(String.init) ?? "", chip.map { String(Int($0)) } ?? "", thermal, f.rpm.map { String(Int($0)) }.joined(separator: " "),
+         String(format: "%.2f", f.headroom ?? 0), state.rawValue, String(builds), String(sims), String(format: "%.1f", load), swap.map(String.init) ?? ""].joined(separator: ",") + "\n"
+    }
+    func add(_ line: String) {
+        let fd = open(path, O_CREAT | O_APPEND | O_RDWR | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        let size = lseek(fd, 0, SEEK_END), text = (size == 0 ? Self.head : "") + line
+        guard Int(size) + text.utf8.count > most else { _ = text.withCString { write(fd, $0, strlen($0)) }; return }
+        // Full: keep the newest three quarters, whole lines only, so this happens rarely. A new file, then a rename.
+        guard let all = FileManager.default.contents(atPath: path) else { return }
+        let tail = all.suffix(most * 3 / 4), start = tail.firstIndex(of: 10).map { $0 + 1 } ?? tail.endIndex
+        let tmp = path + ".tmp"; unlink(tmp)
+        let new = open(tmp, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+        guard new >= 0 else { return }
+        let data = Data(Self.head.utf8) + tail[start...] + Data(line.utf8)
+        let wrote = data.withUnsafeBytes { write(new, $0.baseAddress, $0.count) }
+        close(new)
+        if wrote != data.count || rename(tmp, path) != 0 { unlink(tmp) }
+    }
+}
+func loadNow() -> Double { var l = [0.0, 0, 0]; return getloadavg(&l, 3) > 0 ? l[0] : 0 }
+func swapNow() -> Int? { var u = xsw_usage(), n = MemoryLayout<xsw_usage>.size; return sysctlbyname("vm.swapusage", &u, &n, nil, 0) == 0 ? Int(u.xsu_used / 1_048_576) : nil }
+
 // ---- Safety rules, without side effects. `WarmthMenu --test-safety` checks them. ----
 enum Stage: Int, Comparable {
     case ok, warm, hot, danger
@@ -518,9 +550,14 @@ final class Engine {
         if prefs.bool(forKey: "safetyActions") { act(now, allowed: s.sims) }
         follow(now, chip, thermal, s)
         let builds = writeStatus(chip, thermal)
+        if let f, FanRecord.wanted(f, builds: builds) {
+            record.add(FanRecord.line(now, level: s.level, limit: s.on ? s.chipMax : nil, chip: chip, thermal: thermal, fans: f, state: after, builds: builds, sims: simsNow, load: loadNow(), swap: swapNow()))
+        }
         self.next(chip, thermal, builds: builds, limit: s.on ? s.chipMax : nil)
         DispatchQueue.main.async { self.publish(chip, thermal) }
     }
+    let record = FanRecord()
+    private var simsNow = 0   // only used on the queue
     var fans = FanRules(), fan: Fans?   // use both with the lock held
     var fanBonus: Int { lock.lock(); defer { lock.unlock() }; return readState().on && readState().level == fans.level ? fans.bonus : 0 }
     var lastSwitch: [String: Any]?   // the last time a mode's time ended
@@ -532,6 +569,7 @@ final class Engine {
     @discardableResult func writeStatus(_ chip: Double?, _ thermal: String, last: Bool = false) -> Int {
         let v = readValues(), s = readState(v), t = readTimer(v), runs = s.on && (t?.until ?? 0) > 0
         let heavy = myProcesses(["launchd_sim", "xcodebuild"]), builds = heavy.filter { $0.name == "xcodebuild" }.count   // one launchd_sim per booted simulator
+        if !last { simsNow = heavy.count - builds }
         lock.lock(); defer { lock.unlock() }
         if closing && !last { return builds }
         let known = !last && fan != nil, more = known && s.on && s.level == fans.level ? fans.bonus : 0   // the file has the limits that count now, with the extra room
@@ -1551,6 +1589,10 @@ struct PanelSample: View {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+// An unknown word must not start a second full app: a wrong test name once did that.
+let knownFlags: Set<String> = ["--test-look", "--test-plan", "--test-timer", "--test-safety", "--test-follow", "--test-fans", "--test-record", "--test-pace", "--test-minute",
+                               "--sheet", "--tips", "--panel", "--pill", "--open", "--settings", "--limits", "--schedule"]
+if let wrong = CommandLine.arguments.dropFirst().first(where: { $0.hasPrefix("--") && !knownFlags.contains($0) }) { print("unknown option \(wrong)"); exit(2) }
 // Debug: `WarmthMenu --test-look` checks the move from the old pill setting and quits. It uses its own settings, not yours. It stands before the defaults, because those count for every suite.
 if CommandLine.arguments.contains("--test-look") {
     let suite = "local.warmthmenu.testlook", d = UserDefaults(suiteName: suite)!
@@ -1782,6 +1824,29 @@ if CommandLine.arguments.contains("--test-fans") {
     print("Fans now:", first.map { "\($0.rpm.map { Int($0) }) RPM, \(Int(($0.headroom ?? 0) * 100))% cooling left" } ?? "no data", "(\((t1.uptimeNanoseconds - t0.uptimeNanoseconds) / 1000) µs, then \((t2.uptimeNanoseconds - t1.uptimeNanoseconds) / 1000) µs)")
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
+// Debug: `WarmthMenu --test-record` checks the fan record in a temporary file, and quits.
+if CommandLine.arguments.contains("--test-record") {
+    var checks: [(String, Bool)] = []
+    func check(_ name: String, _ ok: Bool) { checks.append((name, ok)) }
+    let rest = Fans(rpm: [2300, 2500], low: [2317, 2317], high: [7826, 7826]), work = Fans(rpm: [2300, 4000], low: [2317, 2317], high: [7826, 7826])
+    check("no build and fans at rest: no line", !FanRecord.wanted(rest, builds: 0))
+    check("a build, or working fans: a line", FanRecord.wanted(rest, builds: 1) && FanRecord.wanted(work, builds: 0))
+    check("no fan data: no line", !FanRecord.wanted(nil, builds: 2))
+    let one = FanRecord.line(Date(timeIntervalSince1970: 0), level: 100, limit: 90, chip: 71, thermal: "nominal", fans: work, state: .room, builds: 2, sims: 3, load: 9.26, swap: 8000)
+    check("what one line has", one == "1970-01-01T00:00:00Z,100,90,71,nominal,2300 4000,0.69,room,2,3,9.3,8000\n")
+    check("a missing value stays empty, with the same number of columns", FanRecord.line(Date(), level: 5, limit: nil, chip: nil, thermal: "unknown", fans: rest, state: .unknown, builds: 1, sims: 0, load: 1, swap: nil).filter { $0 == "," }.count == FanRecord.head.filter { $0 == "," }.count)
+    let file = NSTemporaryDirectory() + "warmth-record-\(getpid()).csv", small = FanRecord(path: file, most: 5000)
+    var biggest = 0
+    for n in 0..<300 { small.add("\(n)," + one); biggest = max(biggest, (try? FileManager.default.attributesOfItem(atPath: file)[.size] as? Int) ?? 0) }
+    let rows = lines(file), numbers = rows.dropFirst().compactMap { row in Int(String(row.prefix(while: { $0 != "," }))) }
+    check("never over its size", biggest <= 5000 && biggest > 4000)
+    check("the heading stays, the oldest lines go, no line is broken or lost", rows.first! + "\n" == FanRecord.head && numbers.count == rows.count - 1 && numbers.last == 299 && numbers.first! > 0 && numbers == Array(numbers.first!...299))
+    check("only you can read it", ((try? FileManager.default.attributesOfItem(atPath: file)[.posixPermissions] as? Int) ?? 0) == 0o600)
+    unlink(file)
+    check("load and swap can be read", loadNow() > 0 && swapNow() != nil)
+    for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
+    exit(checks.allSatisfy(\.1) ? 0 : 1)
+}
 // Debug: `WarmthMenu --test-pace` checks how often the app looks at the Mac and quits.
 if CommandLine.arguments.contains("--test-pace") {
     func p(_ chip: Double? = 45, calm: Bool = true, builds: Int = 0, limit: Int? = 68, safety: Bool = false, paused: Bool = false, watched: Bool = false, asleep: Bool = false, saving: Bool = false, follow: Bool = false) -> Double? {
@@ -1827,6 +1892,18 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--pill" {
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
     }
     exit(0)
+}
+// One app for each home folder: two would write the same files and both slow the same builds. The lock ends with the app, also after a crash.
+// It waits 10 s, because at a restart the old app may still be quitting. Child tools do not get the lock.
+try? FileManager.default.createDirectory(atPath: supportDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+let only = open(supportDir + "/app.lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+if only >= 0 {
+    var tries = 0
+    while flock(only, LOCK_EX | LOCK_NB) != 0 {
+        tries += 1
+        if tries > 50 { print("Warmth already runs"); exit(1) }
+        usleep(200_000)
+    }
 }
 app.delegate = delegate
 // Debug: `WarmthMenu --open` shows the pop-up right away.
