@@ -788,6 +788,75 @@ let prefs = UserDefaults.standard
 let detailNames = ["Detailed", "Simple", "Compact"], lookNames = ["Vivid", "Spotlight", "Graphite"], pillNames = ["Full", "Outline", "Plain", "Icon"]
 let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillFill": 0, "pillText": 0, "pillOpacity": 100, "pillName": false, "pillFan": true, "forgeNotify": true, "safetyActions": false, "followDial": false]   // both stay off until the user switches them on
 
+// Hide: the screen light and the keyboard light go all the way down, and the first key or mouse move brings them back.
+// This uses Apple's private DisplayServices and CoreBrightness, loaded by name. If one is missing on this Mac, that part is skipped.
+// The old levels stay in the settings until they are back, so a crash or a quit cannot leave the Mac dark: the next launch puts them back.
+final class Dimmer {
+    private typealias GetScreen = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
+    private typealias SetScreen = @convention(c) (CGDirectDisplayID, Float) -> Int32
+    private typealias GetKeys = @convention(c) (AnyObject, Selector, UInt64) -> Float
+    private typealias SetKeys = @convention(c) (AnyObject, Selector, Float, UInt64) -> Bool
+    private let getScreen: GetScreen?, setScreen: SetScreen?
+    private let keyClient: NSObject?, keyboards: [UInt64]
+    private var watcher: Timer?, since = 0.0
+    var active: Bool { watcher != nil }
+    init() {
+        let ds = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY)
+        getScreen = ds.flatMap { dlsym($0, "DisplayServicesGetBrightness") }.map { unsafeBitCast($0, to: GetScreen.self) }
+        setScreen = ds.flatMap { dlsym($0, "DisplayServicesSetBrightness") }.map { unsafeBitCast($0, to: SetScreen.self) }
+        _ = dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY)
+        let client = (NSClassFromString("KeyboardBrightnessClient") as? NSObject.Type)?.init()
+        let ids = Selector(("copyKeyboardBacklightIDs"))
+        keyClient = client
+        keyboards = (client?.responds(to: ids) == true ? client?.perform(ids)?.takeRetainedValue() as? [NSNumber] : nil)?.map(\.uint64Value) ?? []
+    }
+    private func displays() -> [CGDirectDisplayID] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+        return CGGetOnlineDisplayList(16, &ids, &n) == .success ? Array(ids.prefix(Int(n))) : []
+    }
+    private func screenLevel(_ d: CGDirectDisplayID) -> Float? { var v: Float = 0; return getScreen?(d, &v) == 0 ? v : nil }
+    private func keyLevel(_ k: UInt64) -> Float? {
+        let sel = Selector(("brightnessForKeyboard:"))
+        guard let c = keyClient, c.responds(to: sel) else { return nil }
+        return unsafeBitCast(c.method(for: sel), to: GetKeys.self)(c, sel, k)
+    }
+    private func setKey(_ k: UInt64, _ v: Float) {
+        let sel = Selector(("setBrightness:forKeyboard:"))
+        guard let c = keyClient, c.responds(to: sel) else { return }
+        _ = unsafeBitCast(c.method(for: sel), to: SetKeys.self)(c, sel, v, k)
+    }
+    /// What the lights are now: one number for each screen and each keyboard we can read. For the debug test.
+    func levels() -> (screens: [Float], keys: [Float]) { (displays().compactMap(screenLevel), keyboards.compactMap(keyLevel)) }
+    /// False: nothing on this Mac can be dimmed.
+    @discardableResult func dim() -> Bool {
+        if active { return true }
+        var screens = [String: Double](), keys = [String: Double]()
+        for d in displays() { if let v = screenLevel(d) { screens["\(d)"] = Double(v) } }
+        for k in keyboards { if let v = keyLevel(k) { keys["\(k)"] = Double(v) } }
+        guard !screens.isEmpty || !keys.isEmpty else { return false }
+        prefs.set(screens, forKey: "dimScreen"); prefs.set(keys, forKey: "dimKeys")
+        for d in displays() where screens["\(d)"] != nil { _ = setScreen?(d, 0) }
+        for k in keyboards where keys["\(k)"] != nil { setKey(k, 0) }
+        since = ProcessInfo.processInfo.systemUptime
+        watcher = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.look() }
+        return true
+    }
+    // The click on Hide is input too, so the first 2 seconds do not count. After that, any key, click or mouse move brings the light back.
+    private func look() {
+        guard ProcessInfo.processInfo.systemUptime - since > 2 else { return }
+        if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 0.4 { restore() }
+    }
+    /// Also right after a launch: levels left in the settings mean the last run ended while dark.
+    func restore() {
+        watcher?.invalidate(); watcher = nil
+        let screens = prefs.dictionary(forKey: "dimScreen") as? [String: Double] ?? [:], keys = prefs.dictionary(forKey: "dimKeys") as? [String: Double] ?? [:]
+        for (d, v) in screens { if let id = CGDirectDisplayID(d) { _ = setScreen?(id, Float(v)) } }
+        for (k, v) in keys { if let id = UInt64(k) { setKey(id, Float(v)) } }
+        prefs.removeObject(forKey: "dimScreen"); prefs.removeObject(forKey: "dimKeys")
+    }
+    var left: Bool { prefs.object(forKey: "dimScreen") != nil || prefs.object(forKey: "dimKeys") != nil }
+}
+
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
@@ -797,6 +866,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var drawnDark = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        if dimmer.left { dimmer.restore() }   // the last run ended while the Mac was dark
         menu.delegate = self
         item.button?.target = self; item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
@@ -880,7 +950,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         t.resume(); alarm = t
     }
     let engine = Engine()
-    func applicationWillTerminate(_ n: Notification) { engine.stop() }
+    func applicationWillTerminate(_ n: Notification) { engine.stop(); if dimmer.active { dimmer.restore() } }
+    let dimmer = Dimmer()
+    // Hide: close the panel, then screen and keyboard light all the way down until the next key or mouse move.
+    func hide() { closePanel(); dimmer.dim() }
     var menuOpen = false
     func menuNeedsUpdate(_ m: NSMenu) { rebuildMenu() }
     func menuWillOpen(_ m: NSMenu) { menuOpen = true; engine.kick() }
@@ -1582,6 +1655,12 @@ final class Dial: ObservableObject {
 }
 
 // The pop-up: one strip of levels on smoked glass. Detailed, Simple or Compact (Settings, Panel detail).
+struct MoonStyle: ButtonStyle {
+    func makeBody(configuration c: Configuration) -> some View {
+        c.label.foregroundStyle(c.isPressed ? Color(red: 0.62, green: 0.40, blue: 0.95) : Color.primary.opacity(0.6)).animation(.easeOut(duration: 0.1), value: c.isPressed)
+    }
+}
+
 struct DialView: View {
     @ObservedObject var dial: Dial
     let app: App
@@ -1594,6 +1673,11 @@ struct DialView: View {
     var over: Bool { dial.on && (dial.chip ?? 0) > dial.now.chip }
     var power: some View {
         Toggle("Warmth limit", isOn: Binding(get: { dial.on }, set: { _ in if live { app.toggle() } })).toggleStyle(.switch).tint(.green).labelsHidden()
+    }
+    // Hide: a small moon. Purple while it is pressed. It turns the screen and keyboard light all the way down.
+    var moon: some View {
+        Button { if live { app.hide() } } label: { Image(systemName: "moon.fill").font(.system(size: 13)).frame(width: 28, height: 28).contentShape(.rect) }
+            .buttonStyle(MoonStyle()).help("Hide: turns the screen and keyboard light all the way down. A key or the mouse brings them back.").accessibilityLabel("Hide")
     }
     var strip: some View {
         HStack(spacing: 0) {
@@ -1664,13 +1748,13 @@ struct DialView: View {
                     Text(name).font(.system(size: 15, weight: .bold, design: .rounded))
                     Spacer()
                     Text("\(dial.chip.map(String.init) ?? "?")° / \(dial.now.chip)°").font(.system(size: 13, weight: over ? .bold : .medium)).monospacedDigit()
-                    power
+                    moon; power
                 }
                 strip
                 stay
                 heatBar(6)
             } else {
-                HStack { Text("Warmth").font(.system(size: 16, weight: .bold, design: .rounded)); Spacer(); power }
+                HStack { Text("Warmth").font(.system(size: 16, weight: .bold, design: .rounded)); Spacer(); moon; power }
                 strip
                 stay
                 HStack(spacing: 5) {
@@ -1719,7 +1803,7 @@ struct PanelSample: View {
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // An unknown word must not start a second full app: a wrong test name once did that.
-let knownFlags: Set<String> = ["--test-look", "--test-plan", "--test-timer", "--test-safety", "--test-follow", "--test-fans", "--test-record", "--test-pace", "--test-latency", "--test-minute",
+let knownFlags: Set<String> = ["--test-look", "--test-plan", "--test-timer", "--test-safety", "--test-follow", "--test-fans", "--test-record", "--test-pace", "--test-dim", "--test-latency", "--test-minute",
                                "--sheet", "--tips", "--panel", "--pill", "--open", "--settings", "--limits", "--schedule"]
 if let wrong = CommandLine.arguments.dropFirst().first(where: { $0.hasPrefix("--") && !knownFlags.contains($0) }) { print("unknown option \(wrong)"); exit(2) }
 // Debug: `WarmthMenu --test-look` checks the move from the old pill setting and quits. It uses its own settings, not yours. It stands before the defaults, because those count for every suite.
@@ -1746,6 +1830,25 @@ if CommandLine.arguments.contains("--test-look") {
     } } }
     checks.append(("all \(pillFills.count * pillTexts.count) mixes: one setting never changes another", same)); checks.append(("no pure white text", !white))
     d.removePersistentDomain(forName: suite)
+    for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
+    exit(checks.allSatisfy(\.1) ? 0 : 1)
+}
+// Debug: `WarmthMenu --test-dim` turns the screen and keyboard light down for 2 seconds, checks the levels, puts them back and quits.
+if CommandLine.arguments.contains("--test-dim") {
+    let d = Dimmer(), before = d.levels()
+    var checks: [(String, Bool)] = [("can read a screen or a keyboard light", !before.screens.isEmpty || !before.keys.isEmpty)]
+    guard d.dim() else { print("FAIL nothing to dim"); exit(1) }
+    Thread.sleep(forTimeInterval: 2)
+    let dark = d.levels()
+    checks.append(("screen is at 0", dark.screens.allSatisfy { $0 < 0.01 }))
+    checks.append(("keyboard is at 0", dark.keys.allSatisfy { $0 < 0.01 }))
+    d.restore()
+    Thread.sleep(forTimeInterval: 0.5)
+    let after = d.levels()
+    checks.append(("screen is back", zip(before.screens, after.screens).allSatisfy { abs($0 - $1) < 0.03 }))
+    checks.append(("keyboard is back", zip(before.keys, after.keys).allSatisfy { abs($0 - $1) < 0.03 }))
+    checks.append(("nothing left in the settings", !d.left))
+    print("before \(before)  dark \(dark)  after \(after)")
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
