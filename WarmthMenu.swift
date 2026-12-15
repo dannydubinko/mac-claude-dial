@@ -48,10 +48,11 @@ func tip(_ m: Mode, _ l: Limits?) -> String {
 }
 
 // Panel colours: stops from cool to hot. The colour floats along the stops with the warmth number. The pill has its own colours below.
-let themes: [(name: String, stops: [NSColor])] = [
-    ("Midnight", [0x1f3a8a, 0x4338ca, 0x8b3fd1, 0xd63fa6, 0xf0405a].map(hex)),
-    ("Prism", [0x4f8fe8, 0x3fb68b, 0xe6c43a, 0xee8a2b, 0xe0442f].map(hex)),
-    ("Pulse", [0x2fb36b, 0x8fc23a, 0xe6c43a, 0xee8a2b, 0xe0442f].map(hex))
+let themes: [(name: String, stops: [NSColor], flat: Bool)] = [   // flat: no blending, each level has the colour of its nearest stop, like the stripes of a flag
+    ("Midnight", [0x1f3a8a, 0x4338ca, 0x8b3fd1, 0xd63fa6, 0xe8508a].map(hex), false),
+    ("Prism", [0x4f8fe8, 0x3fb68b, 0xe6c43a, 0xee8a2b, 0xee6a55].map(hex), true),
+    ("Pulse", [0x2fb36b, 0x8fc23a, 0xe6c43a, 0xee8a2b, 0xe0442f].map(hex), false),
+    ("Amber", [0x5b3a2e, 0xb5532a, 0xe8741f, 0xf59a1f, 0xffc43a].map(hex), false)   // brown embers to the gold of the forge
 ]
 func hex(_ v: Int) -> NSColor { NSColor(srgbRed: CGFloat((v >> 16) & 255) / 255, green: CGFloat((v >> 8) & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1) }
 func colour(_ stops: [NSColor], _ level: Int) -> NSColor {
@@ -62,6 +63,13 @@ func colour(_ stops: [NSColor], _ level: Int) -> NSColor {
 
 // Two colours from the level's own place on the theme, so every level has its own gradient.
 func tile(_ stops: [NSColor], _ level: Int) -> [NSColor] { [colour(stops, level), colour(stops, level + 25)] }
+// The two colours of a level's tile in a panel colour theme. A flat theme gives one solid colour: the stop nearest to the level.
+func themeTile(_ i: Int, _ level: Int) -> [NSColor] {
+    let t = themes[max(0, min(themes.count - 1, i))]
+    guard t.flat else { return tile(t.stops, level) }
+    let c = t.stops[min(t.stops.count - 1, Int((CGFloat(max(0, min(100, level))) / 100 * CGFloat(t.stops.count - 1)).rounded()))]
+    return [c, c]
+}
 func themeStops(_ i: Int = UserDefaults.standard.integer(forKey: "theme")) -> [NSColor] { themes[max(0, min(themes.count - 1, i))].stops }
 // White or dark text: whichever reads better on the worst part of the gradient.
 func ink(onAll cs: [NSColor]) -> NSColor { cs.contains { ink(on: $0) != .white } ? NSColor.black.withAlphaComponent(0.85) : .white }
@@ -786,7 +794,7 @@ final class Engine {
 // Saved choices. The views use the same keys with @AppStorage.
 let prefs = UserDefaults.standard
 let detailNames = ["Detailed", "Simple", "Compact"], lookNames = ["Vivid", "Spotlight", "Graphite"], pillNames = ["Full", "Outline", "Plain", "Icon"]
-let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillFill": 0, "pillText": 0, "pillOpacity": 100, "pillName": false, "pillFan": true, "forgeNotify": true, "safetyActions": false, "followDial": false]   // both stay off until the user switches them on
+let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillFill": 0, "pillText": 0, "pillOpacity": 100, "pillName": false, "pillFan": true, "pillFanAlways": false, "tileInk": 0, "forgeNotify": true, "safetyActions": false, "followDial": false]   // both stay off until the user switches them on
 
 // Hide: the screen light and the keyboard light go all the way down, and the first key or mouse move brings them back.
 // This uses Apple's private DisplayServices and CoreBrightness, loaded by name. If one is missing on this Mac, that part is skipped.
@@ -972,9 +980,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let v = readValues(), s = readState(v), timed = (readTimer(v)?.until ?? 0) > 0
         guard let b = item.button else { return }
         // Nothing new: leave the pill alone. Every choice that changes its looks must be in this list.
-        // The fan part shows only while the fans work, in steps of 5 %, so the pill does not change at each reading.
-        let f = engine.fanNow, fanPart = prefs.bool(forKey: "pillFan") && f?.working == true ? f?.busy.map { max(5, $0 / 5 * 5) } : nil
-        let want: [AnyHashable] = [s.on, s.level, timed, chip, darkBar, prefs.integer(forKey: "pill"), prefs.bool(forKey: "pillName"), pillIcon(), pillFill(), pillText(), pillOpacity(), fanPart]
+        // The fan speed shows only while the fans work, in steps of 5 %, so the pill does not change at each reading.
+        // With "always", the fan icon stays in the pill (on a Mac that has fans), and the speed comes next to it while they work.
+        let f = engine.fanNow, always = prefs.bool(forKey: "pillFanAlways") && f != nil
+        // Fans at rest count as 0 %, so with "always" the pill reads a steady 0 % until they work.
+        let fanPart: Int? = !prefs.bool(forKey: "pillFan") ? nil : f?.working == true ? f?.busy.map { max(5, $0 / 5 * 5) } : always ? 0 : nil
+        let want: [AnyHashable] = [s.on, s.level, timed, chip, darkBar, prefs.integer(forKey: "pill"), prefs.bool(forKey: "pillName"), pillIcon(), pillFill(), pillText(), pillOpacity(), fanPart, always]
         if want == drawn { return }
         drawn = want
         let style = prefs.integer(forKey: "pill"), name = modeName(s.level)
@@ -986,14 +997,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Plain and Icon are template images, so macOS colours them like its own icons.
         let fg = style == 0 ? pill.text : style == 1 && drawnDark ? pill.text : .black
         let title = NSMutableAttributedString(string: text, attributes: [.font: rounded, .foregroundColor: fg])
-        if let fanPart {
+        if fanPart != nil || always {
             let a = NSTextAttachment()
             if let fan = NSImage(systemSymbolName: "fan.fill", accessibilityDescription: "fans")?.withSymbolConfiguration(.init(pointSize: 9.5, weight: .bold).applying(.init(paletteColors: [fg]))) {
                 a.image = fan; a.bounds = NSRect(x: 0, y: -1, width: fan.size.width, height: fan.size.height)
             }
             title.append(NSAttributedString(string: " · ", attributes: [.font: rounded, .foregroundColor: fg]))
             title.append(NSAttributedString(attachment: a))
-            title.append(NSAttributedString(string: " \(fanPart)%", attributes: [.font: rounded, .foregroundColor: fg]))
+            if let fanPart { title.append(NSAttributedString(string: " \(fanPart)%", attributes: [.font: rounded, .foregroundColor: fg])) }
         }
         let mark = icon(pillIcon(), s.level, fg, unlit: style == 0 ? pill.unlit : nil, size: style == 3 ? 16 : 14)
         let ts = title.size(), h: CGFloat = 22, inner = ceil(mark.size.width) + (style == 3 ? 8 : ceil(ts.width) + 18)
@@ -1322,13 +1333,14 @@ struct Week: Codable, Equatable {
 
 // ---- Shared view parts ----
 func gradient(_ theme: Int, _ level: Int) -> LinearGradient {
-    LinearGradient(colors: tile(themeStops(theme), level).map { Color(nsColor: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
+    LinearGradient(colors: themeTile(theme, level).map { Color(nsColor: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 struct Tile: View {
     let level: Int, size: CGFloat
     var grey = false, picked = false     // grey: no theme colour, for the Spotlight and Graphite looks
     @AppStorage("theme") private var theme = 0
     @AppStorage("pillIcon") private var style = 1
+    @AppStorage("tileInk") private var tileInk = 0   // 0 Auto (whichever reads better), 1 White, 2 Black
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         if grey {
@@ -1337,7 +1349,7 @@ struct Tile: View {
             Image(nsImage: icon(style, level, mark, size: size * 0.54))
                 .frame(width: size, height: size).background(.primary.opacity(picked ? 0.9 : 0.14), in: .rect(cornerRadius: size * 0.3))
         } else {
-            Image(nsImage: icon(style, level, ink(onAll: tile(themeStops(theme), level)), size: size * 0.54))
+            Image(nsImage: icon(style, level, tileInk == 1 ? .white : tileInk == 2 ? NSColor(white: 0.08, alpha: 1) : ink(onAll: themeTile(theme, level)), size: size * 0.54))
                 .frame(width: size, height: size).background(gradient(theme, level), in: .rect(cornerRadius: size * 0.3))
         }
     }
@@ -1399,6 +1411,8 @@ struct SettingsView: View {
     @AppStorage("theme") private var theme = 0
     @AppStorage("pillName") private var pillName = false
     @AppStorage("pillFan") private var pillFan = true
+    @AppStorage("pillFanAlways") private var pillFanAlways = false
+    @AppStorage("tileInk") private var tileInk = 0
     @AppStorage("forgeNotify") private var forgeNotify = true
     @AppStorage("safetyActions") private var safetyActions = false
     @AppStorage("followDial") var followDial = false
@@ -1427,12 +1441,14 @@ struct SettingsView: View {
                     Picker("Pill opacity", selection: $pillOpacity) { ForEach(pillOpacities, id: \.self) { Text("\($0)%").tag($0) } }.pickerStyle(.segmented).disabled(pill > 0)
                     Toggle("Show mode name in the menu bar", isOn: $pillName).disabled(pill == 3)
                     Toggle("Show fan speed in the menu bar while the fans work", isOn: $pillFan).disabled(pill == 3)
+                    Toggle("Always show the fan icon in the menu bar", isOn: $pillFanAlways).disabled(pill == 3)
                 }
             } else if tab == 1 {
                 Section("Main panel, opens when you click the icon") {
                     choice("Panel look", lookNames, $panelLook)
                     choice("Panel detail", detailNames, $detail)
                     choice("Panel colours", themes.map(\.name), $theme)
+                    choice("Tile icon", ["Auto", "White", "Black"], $tileInk)
                     Picker(selection: $appearance) { ForEach(0..<3, id: \.self) { Text(["Default", "Dark", "Light"][$0]).tag($0) } } label: { Text("Appearance"); Text("Also for the settings windows") }.pickerStyle(.segmented)
                 }
             } else {
@@ -1508,7 +1524,7 @@ struct LimitsView: View {
                     GridRow {
                         HStack(spacing: 9) { Tile(level: m.value, size: 30); Text(m.name).fontWeight(.semibold) }
                         Slider(value: Binding(get: { Double(l.wrappedValue.chip) }, set: { l.wrappedValue.chip = Int($0.rounded()) }), in: 40...90)
-                            .tint(Color(nsColor: tile(themeStops(theme), m.value)[0])).frame(width: 160)
+                            .tint(Color(nsColor: themeTile(theme, m.value)[0])).frame(width: 160)
                             .accessibilityLabel("\(m.name) chip limit").accessibilityValue("\(l.wrappedValue.chip) degrees")
                         Text("\(l.wrappedValue.chip)°C").monospacedDigit().frame(width: 44, alignment: .trailing)
                         count("threads", m.name, l.threads); count("simulators", m.name, l.sims); count("builds", m.name, l.builds)
@@ -1572,7 +1588,7 @@ struct ScheduleView: View {
                         let bw = max(4, w * CGFloat(b.end - b.start) / 1440 - 1)
                         Button { select(b) } label: {
                             Text(bw > 44 ? modeName(b.level) : "").font(.system(size: 11, weight: .bold, design: .rounded)).lineLimit(1)
-                                .foregroundStyle(Color(nsColor: ink(onAll: tile(themeStops(theme), b.level))))
+                                .foregroundStyle(Color(nsColor: ink(onAll: themeTile(theme, b.level))))
                                 .padding(.leading, bw > 44 ? 7 : 0).frame(width: bw, height: 26, alignment: .leading)
                                 .background(gradient(theme, b.level), in: .rect(cornerRadius: 7))
                                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.primary, lineWidth: selected == b.id ? 2 : 0))
