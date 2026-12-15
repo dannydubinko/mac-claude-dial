@@ -1,0 +1,43 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Power level gradients</title>
+<meta name="claude:search" content="Mock-up page comparing gradient colour options for a Mac menu bar warmth app. Six power levels, Sleep to Forge, each shown as a logo tile and a menu bar pill in four gradient styles, plus the Prism and Pulse themes. Dark background.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#17161b;color:#f4f2f7;font:16px/1.5 ui-rounded,"SF Pro Rounded",Nunito,system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:32px max(16px,4vw) 56px}
+h1{font-size:clamp(32px,5vw,46px);line-height:1.05;margin:0 0 10px}h2{font-size:24px;line-height:1.2;margin:0}
+p{margin:4px 0 18px;max-width:66ch;color:#c3bfcc}section{margin-top:44px}
+.r{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:22px 16px}
+figure{margin:0;text-align:center}.t{width:100%;aspect-ratio:1;border-radius:23%;display:grid;place-items:center}
+.t svg{width:60%}figcaption{font-weight:700;margin:8px 0 6px}
+.p{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border-radius:10px;font-weight:800;font-size:14px}.p svg{width:16px}
+@media(max-width:640px){.r{grid-template-columns:repeat(3,minmax(0,1fr))}}
+</style></head><body><main>
+<h1>Power level gradients</h1>
+<p>Each power level as a logo tile, with its small menu bar pill underneath. The 56° is a sample reading.</p>
+<div id="out"></div></main>
+<script>{
+const L=[["Sleep",5],["Hush",15],["Lap",35],["Design",55],["Build",75],["Forge",100]];
+const T={Dusk:["#1f3a8a","#4338ca","#8b3fd1","#d63fa6","#f0405a"],Prism:["#4f8fe8","#3fb68b","#e6c43a","#ee8a2b","#e0442f"],Pulse:["#2fb36b","#8fc23a","#e6c43a","#ee8a2b","#e0442f"]};
+const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)),hx=a=>"#"+a.map(v=>Math.round(v).toString(16).padStart(2,"0")).join("");
+const mix=(a,b,t)=>{a=rgb(a);b=rgb(b);return hx(a.map((v,i)=>v+(b[i]-v)*t))};
+const at=(s,n)=>{const f=Math.max(0,Math.min(100,n))/100*(s.length-1),i=Math.min(Math.floor(f),s.length-2);return mix(s[i],s[i+1],f-i)};
+const lum=h=>rgb(h).map(v=>(v/=255)<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((x,v,i)=>x+v*[.2126,.7152,.0722][i],0);
+const cr=(a,b)=>{const x=lum(a),y=lum(b);return(Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
+const lin=c=>`linear-gradient(135deg,${c})`;
+const drift=s=>n=>{const lo=Math.max(0,Math.min(60,n-20)),c=[0,1,2].map(i=>at(s,lo+i*20));return[lin(c),c]};
+const own=[["#0a1038","#3a3fa6"],["#1746b8","#1487a6"],["#4a35c9","#a646d6"],["#7a2fd0","#dc3f98"],["#b52a86","#ea5a3c"],["#c8173f","#e8691c"]];
+const V=[
+["A. Drift","Dusk colours flowing into the next level. Calm, and closest to what you have now.",drift(T.Dusk)],
+["B. Trail","Every level starts at night blue and reaches its own colour. Forge shows the whole Dusk sweep.",n=>{const c=[0,.25,.5,.75,1].map(t=>at(T.Dusk,n*t));return[lin(c),c]}],
+["C. Own sky","Each level gets its own colour pair, so they are the easiest to tell apart.",(n,i)=>[lin(own[i]),own[i]]],
+["D. Glow","One colour per level, lit from the top left with a deeper edge.",n=>{const b=at(T.Dusk,n),c=[mix(b,"#ffffff",.2),b,mix(b,"#0a0620",.5)];return[`radial-gradient(circle at 25% 15%,${c[0]},${c[1]} 45%,${c[2]} 120%)`,c]}],
+["Prism, with Drift","The same flowing idea in your Prism colours.",drift(T.Prism)],
+["Pulse, with Drift","The same flowing idea in your Pulse colours.",drift(T.Pulse)]];
+const ic=(n,k)=>`<svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.2" fill="none" stroke="${k}" stroke-width="1.2"/><circle cx="7" cy="7" r="${1.5+n/20}" fill="${k}"/></svg>`;
+window.report=[];
+document.getElementById("out").innerHTML=V.map(([h,d,f])=>{
+ const G=L.map(([,n],i)=>f(n,i)),w=k=>Math.min(...G.flatMap(g=>g[1].map(c=>cr(c,k)))),k=w("#ffffff")>=3||w("#ffffff")>w("#15121c")?"#ffffff":"#15121c";
+ report.push([h,k,+w(k).toFixed(2)]);
+ return`<section><h2>${h}</h2><p>${d}</p><div class="r">${L.map(([m,n],i)=>`<figure><div class="t" style="background:${G[i][0]}">${ic(n,k)}</div><figcaption>${m}</figcaption><span class="p" style="background:${G[i][0]};color:${k}">${ic(n,k)}56°</span></figure>`).join("")}</div></section>`}).join("");
+}</script></body></html>

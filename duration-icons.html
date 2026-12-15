@@ -1,0 +1,40 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Duration icons</title>
+<meta name="claude:search" content="Mock-up page of small duration icons for a Mac menu bar warmth app: five icon styles from 30 minutes to Stay on, shown as compact gradient pills in Prism colours, with the six power levels above. Dark background.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#17161b;color:#f4f2f7;font:16px/1.5 ui-rounded,"SF Pro Rounded",Nunito,system-ui,sans-serif}
+main{max-width:1080px;margin:auto;padding:32px max(16px,4vw) 56px}
+h1{font-size:clamp(32px,5vw,46px);line-height:1.05;margin:0 0 10px}h2{font-size:24px;line-height:1.2;margin:0}
+p{margin:4px 0 18px;max-width:66ch;color:#c3bfcc}section{margin-top:40px}
+.r{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:22px 12px}
+figure{margin:0;text-align:center}figcaption{font-weight:700;margin:8px 0}
+.p{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border-radius:10px;font-weight:800;font-size:14px;color:#15121c}.p svg{width:16px}
+.b{height:54px;border-radius:21px;padding:0 15px;gap:8px;font-size:26px}.b svg{width:32px}
+@media(max-width:700px){.r{grid-template-columns:repeat(3,minmax(0,1fr))}}
+</style></head><body><main>
+<h1>Duration icons</h1>
+<p>Compact gradient pills in Prism colours. Each one is shown large, then at real menu bar size. The 56° is a sample reading.</p>
+<div id="out"></div></main>
+<script>{
+const S=["#4f8fe8","#3fb68b","#e6c43a","#ee8a2b","#e0442f"],K="#15121c";
+const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+const at=n=>{const f=n/100*4,i=Math.min(Math.floor(f),3),a=rgb(S[i]),b=rgb(S[i+1]);return`rgb(${a.map((v,j)=>Math.round(v+(b[j]-v)*(f-i)))})`};
+const g=n=>{const lo=Math.max(0,Math.min(60,n-20));return`linear-gradient(135deg,${at(lo)},${at(lo+20)},${at(lo+40)})`};
+const L=[["Sleep",5],["Hush",15],["Lap",35],["Design",55],["Build",75],["Forge",100]];
+const D=[["30 min",.5,"30"],["1 hour",1,"1"],["2 hours",2,"2"],["4 hours",4,"4"],["8 hours",8,"8"],["Stay on",12,"∞"]];
+const pt=(r,a)=>[7+r*Math.sin(a),7-r*Math.cos(a)].map(v=>v.toFixed(2)).join(" "),A=h=>h/12*2*Math.PI;
+const ring=(r=6.2,w=1.2,o=1)=>`<circle cx="7" cy="7" r="${r}" fill="none" stroke="${K}" stroke-width="${w}" opacity="${o}"/>`;
+const arc=(r,h)=>h>=12?ring(r,2.2):`<path d="M${pt(r,0)}A${r} ${r} 0 ${h>6?1:0} 1 ${pt(r,A(h))}" fill="none" stroke="${K}" stroke-width="2.2" stroke-linecap="round"/>`;
+const I=[
+["1. Slice","The wedge opens like a clock face. A full circle means Stay on.",h=>ring()+(h>=12?`<circle cx="7" cy="7" r="4.4" fill="${K}"/>`:`<path d="M7 7L${pt(4.6,0)}A4.6 4.6 0 ${h>6?1:0} 1 ${pt(4.6,A(h))}Z" fill="${K}"/>`)],
+["2. Sweep","A bold arc runs round the ring, with your centre dot kept from the Circle logo.",h=>ring(5.6,2.2,.25)+arc(5.6,h)+`<circle cx="7" cy="7" r="1.8" fill="${K}"/>`],
+["3. Number","The hours sit inside the ring. 30 means minutes. The clearest to read.",(h,t)=>ring()+`<text x="7" y="7" dy=".36em" text-anchor="middle" font-size="${t.length>1?6.2:8}" font-weight="800" fill="${K}">${t}</text>`],
+["4. Hour dots","One dot per hour round the dial. A small dot is half an hour.",h=>Array.from({length:12},(_,i)=>{const[x,y]=pt(5.4,A(i)).split(" ");return`<circle cx="${x}" cy="${y}" r="${h>=i+1?1.2:h>i?.95:.6}" fill="${K}" opacity="${h>i?1:.35}"/>`}).join("")+`<circle cx="7" cy="7" r="1.8" fill="${K}"/>`],
+["5. Clock hand","A plain clock with one hand pointing at the hour. Stay on has a full centre.",h=>ring()+(h>=12?`<circle cx="7" cy="7" r="3.4" fill="${K}"/>`:`<path d="M7 7L${pt(4,A(h))}" stroke="${K}" stroke-width="1.7" stroke-linecap="round"/><circle cx="7" cy="7" r="1.2" fill="${K}"/>`)]];
+const svg=x=>`<svg viewBox="0 0 14 14" aria-hidden="true">${x}</svg>`;
+const fig=(n,x,c)=>`<figure><span class="p b" style="background:${g(n)}">${svg(x)}56°</span><figcaption>${c}</figcaption><span class="p" style="background:${g(n)}">${svg(x)}56°</span></figure>`;
+const sec=(h,p,b)=>`<section><h2>${h}</h2><p>${p}</p><div class="r">${b}</div></section>`;
+document.getElementById("out").innerHTML=sec("Power levels, no timer","The compact logo as it looks when no duration is set.",L.map(([m,n])=>fig(n,ring()+`<circle cx="7" cy="7" r="${1.5+n/20}" fill="${K}"/>`,m)).join(""))
++I.map(([h,p,f])=>sec(h,p,D.map(([c,d,t])=>fig(55,f(d,t),c)).join(""))).join("");
+}</script></body></html>
