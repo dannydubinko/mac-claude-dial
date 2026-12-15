@@ -1122,6 +1122,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: key); i.target = self; menu.addItem(i); return i
         }
         add("Warmth limit", #selector(toggle)).state = s.on ? .on : .off
+        _ = add("Settings…", #selector(openSettings), ",")
         menu.addItem(.separator())
         for m in modes.reversed() {
             let mi = add("\(m.name)  (\(m.value))", #selector(pick(_:)))
@@ -1141,7 +1142,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         add("Menu bar icon: \(iconStyles[pillIcon()])", nil).submenu = icons
         _ = add("Resume all", #selector(resumeBuilds))
-        _ = add("Settings…", #selector(openSettings), ",")
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
