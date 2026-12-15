@@ -285,6 +285,11 @@ struct Fans: Equatable {
     var rpm: [Double], low: [Double], high: [Double]   // one of each per fan
     // How much cooling is left, 0 to 1: 1 = all fans at their slowest, 0 = a fan at its maximum. The fan with the least left counts.
     var headroom: Double? { zip(rpm, zip(low, high)).map { min(1, max(0, ($1.1 - $0) / ($1.1 - $1.0))) }.min() }
+    // How hard the fans work, 0 to 100 %: the other side of headroom. 0 = slowest, 100 = a fan at its maximum.
+    var busy: Int? { headroom.map { Int(((1 - $0) * 100).rounded()) } }
+    // Fans at rest run a little above their slowest speed, so only under 90 % cooling left they count as working (as in the fan record).
+    var working: Bool { (headroom ?? 1) < 0.9 }
+    var words: String { "Fans: " + rpm.map { Int(($0 / 10).rounded()) * 10 }.map { $0.formatted() }.joined(separator: " and ") + " rpm, \(Int(((headroom ?? 0) * 100).rounded()))% cooling left" }
 }
 var smc: io_connect_t = 0
 func readFans() -> Fans? {   // nil: no fans, or one value is missing or strange
@@ -565,6 +570,7 @@ final class Engine {
     let record = FanRecord()
     private var simsNow = 0   // only used on the queue
     var fans = FanRules(), fan: Fans?   // use both with the lock held
+    var fanNow: Fans? { lock.lock(); defer { lock.unlock() }; return fan }   // for the pill, the pop-up and the menu
     var fanBonus: Int { lock.lock(); defer { lock.unlock() }; let s = readState(); return s.on && s.level == fans.level && s.builds < noLimit ? fans.bonus : 0 }
     var lastSwitch: [String: Any]?   // the last time a mode's time ended
     func switched(_ from: Int, _ to: Int) {
@@ -780,7 +786,7 @@ final class Engine {
 // Saved choices. The views use the same keys with @AppStorage.
 let prefs = UserDefaults.standard
 let detailNames = ["Detailed", "Simple", "Compact"], lookNames = ["Vivid", "Spotlight", "Graphite"], pillNames = ["Full", "Outline", "Plain", "Icon"]
-let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillFill": 0, "pillText": 0, "pillOpacity": 100, "pillName": false, "forgeNotify": true, "safetyActions": false, "followDial": false]   // both stay off until the user switches them on
+let defaultPrefs: [String: Any] = ["appearance": 0, "detail": 0, "panelLook": 0, "pill": 0, "theme": 0, "pillIcon": 1, "pillFill": 0, "pillText": 0, "pillOpacity": 100, "pillName": false, "pillFan": true, "forgeNotify": true, "safetyActions": false, "followDial": false]   // both stay off until the user switches them on
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -883,7 +889,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let v = readValues(), s = readState(v), timed = (readTimer(v)?.until ?? 0) > 0
         guard let b = item.button else { return }
         // Nothing new: leave the pill alone. Every choice that changes its looks must be in this list.
-        let want: [AnyHashable] = [s.on, s.level, timed, chip, darkBar, prefs.integer(forKey: "pill"), prefs.bool(forKey: "pillName"), pillIcon(), pillFill(), pillText(), pillOpacity()]
+        // The fan part shows only while the fans work, in steps of 5 %, so the pill does not change at each reading.
+        let f = engine.fanNow, fanPart = prefs.bool(forKey: "pillFan") && f?.working == true ? f?.busy.map { max(5, $0 / 5 * 5) } : nil
+        let want: [AnyHashable] = [s.on, s.level, timed, chip, darkBar, prefs.integer(forKey: "pill"), prefs.bool(forKey: "pillName"), pillIcon(), pillFill(), pillText(), pillOpacity(), fanPart]
         if want == drawn { return }
         drawn = want
         let style = prefs.integer(forKey: "pill"), name = modeName(s.level)
@@ -894,7 +902,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let pill = Pill(s.level), outline = drawnDark ? pill.text : pill.text.blended(withFraction: 0.45, of: .black) ?? .black
         // Plain and Icon are template images, so macOS colours them like its own icons.
         let fg = style == 0 ? pill.text : style == 1 && drawnDark ? pill.text : .black
-        let title = NSAttributedString(string: text, attributes: [.font: rounded, .foregroundColor: fg])
+        let title = NSMutableAttributedString(string: text, attributes: [.font: rounded, .foregroundColor: fg])
+        if let fanPart {
+            let a = NSTextAttachment()
+            if let fan = NSImage(systemSymbolName: "fan.fill", accessibilityDescription: "fans")?.withSymbolConfiguration(.init(pointSize: 9.5, weight: .bold).applying(.init(paletteColors: [fg]))) {
+                a.image = fan; a.bounds = NSRect(x: 0, y: -1, width: fan.size.width, height: fan.size.height)
+            }
+            title.append(NSAttributedString(string: " · ", attributes: [.font: rounded, .foregroundColor: fg]))
+            title.append(NSAttributedString(attachment: a))
+            title.append(NSAttributedString(string: " \(fanPart)%", attributes: [.font: rounded, .foregroundColor: fg]))
+        }
         let mark = icon(pillIcon(), s.level, fg, unlit: style == 0 ? pill.unlit : nil, size: style == 3 ? 16 : 14)
         let ts = title.size(), h: CGFloat = 22, inner = ceil(mark.size.width) + (style == 3 ? 8 : ceil(ts.width) + 18)
         let w = inner + (timed ? 11 : 0)   // room for the clock mark
@@ -910,7 +927,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         copy.image = image; copy.dark = drawnDark   // the example in Settings is this same picture
         if !s.on { b.image = nil; item.length = NSStatusItem.variableLength; b.title = "Warmth off"; return }
         b.title = ""; b.image = image; b.imagePosition = .imageOnly; item.length = w
-        b.setAccessibilityLabel("Warmth \(name), chip \(chip) degrees\(timed ? ", timer on" : "")")
+        b.setAccessibilityLabel("Warmth \(name), chip \(chip) degrees\(fanPart.map { ", fans at \($0) percent" } ?? "")\(timed ? ", timer on" : "")")
     }
 
     // ---- Glass pop-up: left click. Right click has the menu, with Settings at the bottom. ----
@@ -997,6 +1014,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         put(\.now, Limits(chip: s.chipMax, threads: s.threads + more, sims: s.sims, builds: s.builds + more))
         put(\.schedule, week.summary(at: now))
         put(\.timed, s.on && t.until > 0); put(\.picked, t.until > 0 ? t.until - t.from : 0)
+        let f = engine.fanNow
+        put(\.fanRPM, f?.rpm.map { Int(($0 / 10).rounded()) * 10 } ?? []); put(\.fanBusy, f?.busy ?? 0); put(\.fanLeft, f?.headroom.map { Int(($0 * 100).rounded()) } ?? 0)
         put(\.done, t.done(now)); put(\.left, t.left(now)); put(\.after, modeName(goBack(s.level, t.until > 0 ? t.then : nil)))
     }
     func rebuildMenu() {
@@ -1013,6 +1032,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         _ = add("Now: chip \(chip)°C, thermal \(thermal)", nil)
+        if let f = engine.fanNow { _ = add(f.words, nil) }
         _ = add("Allowed: \(Limits(threads: s.threads + more, sims: s.sims, builds: s.builds + more).words().joined(separator: ", "))", nil)
         if prefs.bool(forKey: "followDial") { _ = add("Claude: \(engine.following)", nil) }
         menu.addItem(.separator())
@@ -1253,6 +1273,7 @@ struct SettingsView: View {
     @AppStorage("pillOpacity") private var pillOpacity = 100
     @AppStorage("theme") private var theme = 0
     @AppStorage("pillName") private var pillName = false
+    @AppStorage("pillFan") private var pillFan = true
     @AppStorage("forgeNotify") private var forgeNotify = true
     @AppStorage("safetyActions") private var safetyActions = false
     @AppStorage("followDial") var followDial = false
@@ -1280,6 +1301,7 @@ struct SettingsView: View {
                     Picker("Text and icon colour", selection: $pillText) { ForEach(pillTexts.indices, id: \.self) { Text(pillTexts[$0]).tag($0) } }.disabled(pill > 1)
                     Picker("Pill opacity", selection: $pillOpacity) { ForEach(pillOpacities, id: \.self) { Text("\($0)%").tag($0) } }.pickerStyle(.segmented).disabled(pill > 0)
                     Toggle("Show mode name in the menu bar", isOn: $pillName).disabled(pill == 3)
+                    Toggle("Show fan speed in the menu bar while the fans work", isOn: $pillFan).disabled(pill == 3)
                 }
             } else if tab == 1 {
                 Section("Main panel, opens when you click the icon") {
@@ -1497,6 +1519,9 @@ final class Dial: ObservableObject {
     @Published var done = 0.0
     @Published var left = ""
     @Published var after = ""
+    @Published var fanRPM: [Int] = []   // empty: no fan data
+    @Published var fanBusy = 0          // 0 to 100 %
+    @Published var fanLeft = 0          // cooling left, 0 to 100 %
 }
 
 // The pop-up: one strip of levels on smoked glass. Detailed, Simple or Compact (Settings, Panel detail).
@@ -1563,6 +1588,18 @@ struct DialView: View {
             .opacity(dial.on ? 1 : 0.4)
             .accessibilityElement().accessibilityLabel("Chip \(dial.chip.map(String.init) ?? "unknown") degrees, limit \(dial.now.chip)")
     }
+    // Fan speed, read only. The bar fills as the fans speed up: empty = slowest, full = a fan at its maximum.
+    var fanRow: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text("Fans \(dial.fanRPM.map { $0.formatted() }.joined(separator: " · ")) rpm"); Spacer()
+                Text("\(dial.fanLeft)% cooling left").fontWeight(.medium)
+            }.font(.system(size: 12, weight: .medium)).monospacedDigit()
+            Capsule().fill(.primary.opacity(0.12)).frame(height: 6)
+                .overlay(alignment: .leading) { GeometryReader { g in Capsule().fill(.primary.opacity(0.55)).frame(width: g.size.width * CGFloat(dial.fanBusy) / 100) } }
+        }
+        .accessibilityElement(children: .ignore).accessibilityLabel("Fans \(dial.fanRPM.map(String.init).joined(separator: " and ")) rpm, \(dial.fanLeft) percent cooling left")
+    }
     var body: some View {
         VStack(spacing: 12) {
             if detail == 2 {
@@ -1597,6 +1634,7 @@ struct DialView: View {
                     }.font(.system(size: 12, weight: .medium)).monospacedDigit()
                     heatBar(10)
                 }
+                if !dial.fanRPM.isEmpty { fanRow }
                 if detail == 1 {
                     Button { if live { app.openSchedule() } } label: {
                         HStack { Text("Schedule"); Spacer(); Text(dial.schedule).foregroundStyle(.primary.opacity(0.75)); Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)) }
@@ -1617,7 +1655,7 @@ struct PanelSample: View {
     let dial: Dial, app: App
     var body: some View {
         let d = DialView(dial: dial, app: app)
-        VStack(spacing: 12) { d.strip; d.stay; d.heatBar(10) }.padding(16).frame(width: 340).background(Color(white: 0.16))
+        VStack(spacing: 12) { d.strip; d.stay; d.heatBar(10); if !dial.fanRPM.isEmpty { d.fanRow } }.padding(16).frame(width: 340).background(Color(white: 0.16))
     }
 }
 
@@ -1912,6 +1950,7 @@ if CommandLine.arguments.contains("--tips") {
 if let i = CommandLine.arguments.firstIndex(of: "--panel"), i + 1 < CommandLine.arguments.count {
     delegate.dial.level = 55; delegate.dial.on = true; delegate.dial.chip = 61; delegate.dial.now = Limits(chip: 68, threads: 3, sims: 2, builds: 1)
     delegate.dial.timed = true; delegate.dial.picked = 14400; delegate.dial.done = 0.37; delegate.dial.left = "2 h 31 min left"; delegate.dial.after = "Lap"
+    delegate.dial.fanRPM = [2820, 3030]; delegate.dial.fanBusy = 17; delegate.dial.fanLeft = 83
     MainActor.assumeIsolated {
         let r = ImageRenderer(content: PanelSample(dial: delegate.dial, app: delegate).environment(\.colorScheme, .dark)); r.scale = 2
         if let t = r.nsImage?.tiffRepresentation { try? NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1])) }
@@ -1920,7 +1959,9 @@ if let i = CommandLine.arguments.firstIndex(of: "--panel"), i + 1 < CommandLine.
 }
 // Debug: `WarmthMenu --pill out.png` draws your pill as it is now, with the clock mark if a timer runs, and quits.
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--pill" {
-    delegate.chip = readSensors().chip.map { String(Int($0)) } ?? "?"; delegate.rebuildBar()
+    delegate.chip = readSensors().chip.map { String(Int($0)) } ?? "?"
+    delegate.engine.fan = ProcessInfo.processInfo.environment["WARMTH_FAKE_FANS"].flatMap(Double.init).map { Fans(rpm: [$0, $0 + 200], low: [2317, 2317], high: [7826, 7826]) } ?? readFans()
+    delegate.rebuildBar()
     if let image = delegate.item.button?.image, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(image.size.width * 6), pixelsHigh: Int(image.size.height * 6), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
         rep.size = image.size; NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
         if image.isTemplate { NSColor.white.setFill(); NSRect(origin: .zero, size: image.size).fill() }
