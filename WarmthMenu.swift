@@ -836,6 +836,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.publish = { [weak self] c, t in self?.show(c, t) }
         engine.start()
         watchLevel()
+        warmUp()
+    }
+    // The pop-up and the windows are built once, hidden, a moment after launch, one at a time. Then the first click does not wait for SwiftUI.
+    func warmUp() {
+        let steps: [() -> Void] = [
+            { self.panel.contentView?.layoutSubtreeIfNeeded() },
+            { self.window("Warmth Settings", SettingsView(app: self)).contentViewController?.view.layoutSubtreeIfNeeded() },
+            { self.window("Level Limits", LimitsView(dial: self.dial, app: self)).contentViewController?.view.layoutSubtreeIfNeeded() },
+            { self.window("Schedule", ScheduleView(app: self)).contentViewController?.view.layoutSubtreeIfNeeded() }]
+        for (i, step) in steps.enumerated() { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5 + Double(i) * 0.5) { step() } }
     }
     var hadSafety = prefs.bool(forKey: "safetyActions"), hadFollow = prefs.bool(forKey: "followDial")
 
@@ -965,10 +975,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // macOS 26: light the icon after the click, because the end of a click turns the light off. macOS 27 does it with the session below.
         if #unavailable(macOS 27) { RunLoop.main.perform(inModes: [.default]) { [weak self] in if let self, self.outside != nil { self.item.button?.highlight(true) } } }
     }
-    // macOS can report a click on the icon here too, before clicked(). Closing here would make clicked() open the pop-up again.
+    // A click on the icon while the pop-up is open can reach only this monitor: on macOS 27 neither clicked() nor the end of the
+    // session comes. So close here. closedOutside makes a late clicked() or a new session from the same click do nothing.
     func clickedOutside(_ p: NSPoint) {
-        if let b = item.button, let w = b.window, w.convertToScreen(b.convert(b.bounds, to: nil)).insetBy(dx: -1, dy: -1).contains(p) { return }
-        closePanel(); closedOutside = ProcessInfo.processInfo.systemUptime
+        let now = ProcessInfo.processInfo.systemUptime
+        if let b = item.button, let w = b.window, w.convertToScreen(b.convert(b.bounds, to: nil)).insetBy(dx: -1, dy: -1).contains(p), now - sessionOpened < 0.3 { return }   // the click that opened it
+        closePanel(); closedOutside = now
     }
     // Under the menu bar item, as high as its content. Called again when a timer row comes or goes.
     @discardableResult func placePanel() -> Bool {
@@ -1010,10 +1022,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func updateDial() {
         func put<T: Equatable>(_ k: ReferenceWritableKeyPath<Dial, T>, _ v: T) { if dial[keyPath: k] != v { dial[keyPath: k] = v } }
         let v = readValues(), s = readState(v), now = Date(), t = readTimer(v) ?? ModeTimer(), more = engine.fanBonus
-        put(\.level, s.level); put(\.on, s.on); put(\.chip, Int(chip))
+        put(\.chip, Int(chip))
+        if pending == 0 { put(\.level, s.level); put(\.on, s.on) }   // a command is running: the screen already shows the answer
         put(\.now, Limits(chip: s.chipMax, threads: s.threads + more, sims: s.sims, builds: s.builds + more))
         put(\.schedule, week.summary(at: now))
-        put(\.timed, s.on && t.until > 0); put(\.picked, t.until > 0 ? t.until - t.from : 0)
+        if pending == 0 { put(\.timed, s.on && t.until > 0); put(\.picked, t.until > 0 ? t.until - t.from : 0) }
         let f = engine.fanNow
         put(\.fanRPM, f?.rpm.map { Int(($0 / 10).rounded()) * 10 } ?? []); put(\.fanBusy, f?.busy ?? 0); put(\.fanLeft, f?.headroom.map { Int(($0 * 100).rounded()) } ?? 0)
         put(\.done, t.done(now)); put(\.left, t.left(now)); put(\.after, modeName(goBack(s.level, t.until > 0 ? t.then : nil)))
@@ -1049,10 +1062,34 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // ---- Actions ----
-    @objc func toggle() { _ = run("warmth", [readState().on ? "off" : "on"]); tick(); rebuild() }
+    // ---- Buttons answer at once: the screen changes first, the `warmth` script runs behind it on its own queue. ----
+    let commands = DispatchQueue(label: "warmth.commands", qos: .userInteractive)
+    var pending = 0   // commands still running. Main thread only. While it is above 0 the screen shows what you asked for, not the file.
+    // The pop-up grows or shrinks when the timer row comes or goes: fit it to the new content on the next turn, once SwiftUI has laid it out.
+    func refit() { if outside != nil { DispatchQueue.main.async { if self.outside != nil { self.placePanel() } } } }
+    func behind(_ work: @escaping () -> Void, then done: @escaping () -> Void = {}) {
+        pending += 1
+        commands.async { work(); DispatchQueue.main.async { self.pending -= 1; done(); if self.pending == 0 { self.setAlarm(); self.rebuild() } } }
+    }
+    @objc func toggle() {
+        let want = !dial.on
+        dial.on = want; rebuildBar(); refit()
+        behind({ _ = run("warmth", [want ? "on" : "off"]) }, then: { self.tick() })
+    }
     @objc func resumeBuilds() { engine.resumeAll("Resume all in the menu"); engine.lock.lock(); engine.release("Resume all in the menu"); engine.freeUntil = Date().addingTimeInterval(300); engine.lock.unlock() }
     @objc func setIcon(_ m: NSMenuItem) { prefs.set(m.representedObject as? Int ?? 1, forKey: "pillIcon") }
-    @objc func pick(_ m: NSMenuItem) { choose(m.representedObject as? Int ?? 50) }
+    @objc func pick(_ m: NSMenuItem) { chooseNow(m.representedObject as? Int ?? 50) }
+    // A button press: same as choose, without waiting for the script.
+    func chooseNow(_ v: Int) {
+        let secs = duration(v)
+        dial.level = v; dial.on = true; dial.timed = secs > 0; dial.picked = secs; dial.done = 0; dial.after = modeName(goBack(v)); rebuildBar(); refit()
+        behind { _ = run("warmth", ["set", String(v)]); self.writeTimer(secs) }
+    }
+    func stayNow(_ secs: Int) {
+        dial.timed = secs > 0 && dial.on; dial.picked = secs; dial.done = 0; refit()
+        behind { self.writeTimer(secs) }
+    }
+    func writeTimer(_ seconds: Int) { _ = run("warmth", seconds > 0 ? ["timer", String(seconds), String(goBack(readState().level))] : ["timer", "off"]) }
     // hold: the schedule holds the mode, so it ends the mode too. Only Forge keeps its own time.
     func choose(_ v: Int, hold: Bool = false) {
         _ = run("warmth", ["set", String(v)])
@@ -1060,7 +1097,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     // How long the mode in use stays on, from now. 0 means it stays on.
     func stay(_ seconds: Int) {
-        _ = run("warmth", seconds > 0 ? ["timer", String(seconds), String(goBack(readState().level))] : ["timer", "off"])
+        writeTimer(seconds)
         setAlarm(); rebuild()
     }
     func checkTimer() {
@@ -1092,12 +1129,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     // Saves changed limits through the script, then reads back what it accepted.
     func saveLimits(_ new: [Int: Limits]) {
-        for (n, l) in new where l != dial.limits[n] { _ = run("warmth", ["limits", "set"] + [n, l.chip, l.threads, l.sims, l.builds].map(String.init)) }
-        dial.limits = readLimits(); rebuild()
+        let changed = new.filter { $0.value != dial.limits[$0.key] }
+        dial.limits = new   // shown at once; the script may adjust it, and we read back what it accepted
+        commands.async {
+            for (n, l) in changed { _ = run("warmth", ["limits", "set"] + [n, l.chip, l.threads, l.sims, l.builds].map(String.init)) }
+            let back = readLimits()
+            DispatchQueue.main.async { self.dial.limits = back; self.rebuild() }
+        }
     }
     func resetLimits() {
         for m in modes { prefs.removeObject(forKey: "duration\(m.value)"); prefs.removeObject(forKey: "goBack\(m.value)") }
-        _ = run("warmth", ["limits", "reset"]); dial.limits = readLimits(); rebuild()
+        commands.async {
+            _ = run("warmth", ["limits", "reset"]); let back = readLimits()
+            DispatchQueue.main.async { self.dial.limits = back; self.rebuild() }
+        }
     }
 
     // ---- Schedule ----
@@ -1127,17 +1172,24 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // ---- Windows ----
     var windows: [String: NSWindow] = [:]
     var look: NSAppearance? { [nil, NSAppearance(named: .darkAqua), NSAppearance(named: .aqua)][max(0, min(2, prefs.integer(forKey: "appearance")))] }
+    // The window of this name, built the first time and kept. Not shown.
+    @discardableResult func window<V: View>(_ title: String, _ view: V) -> NSWindow {
+        if let w = windows[title] { return w }
+        let host = NSHostingController(rootView: view); host.sizingOptions = .preferredContentSize   // the window follows the height of the open tab
+        let w = NSWindow(contentViewController: host)
+        w.title = title; w.styleMask = [.titled, .closable, .miniaturizable]; w.isReleasedWhenClosed = false; w.center(); windows[title] = w
+        return w
+    }
     func show<V: View>(_ title: String, _ view: V) {
         closePanel()
-        let w = windows[title] ?? {
-            let host = NSHostingController(rootView: view); host.sizingOptions = .preferredContentSize   // the window follows the height of the open tab
-            let w = NSWindow(contentViewController: host)
-            w.title = title; w.styleMask = [.titled, .closable, .miniaturizable]; w.isReleasedWhenClosed = false; w.center(); windows[title] = w; return w
-        }()
+        let w = window(title, view)
         w.appearance = look; NSApp.activate(); w.makeKeyAndOrderFront(nil)
     }
     @objc func openSettings() { updateDial(); show("Warmth Settings", SettingsView(app: self)) }
-    func openLimits() { dial.limits = readLimits(); show("Level Limits", LimitsView(dial: dial, app: self)) }
+    func openLimits() {
+        show("Level Limits", LimitsView(dial: dial, app: self))
+        commands.async { let l = readLimits(); DispatchQueue.main.async { if self.pending == 0, l != self.dial.limits { self.dial.limits = l } } }   // what the script says now, a moment later
+    }
     func openSchedule() { show("Schedule", ScheduleView(app: self)) }
 }
 
@@ -1322,8 +1374,13 @@ struct SettingsView: View {
                     Text("Over the limit for a minute: extra simulators shut down. 5°C over: all simulators shut down and builds get low priority. Danger: builds pause for up to 90 seconds, then go on. Pausing also needs the watchdog: ./install-login-item.sh --watchdog")
                 }
                 Section {
-                    Toggle("Start at login", isOn: Binding(get: { login }, set: {
-                        _ = run("install-login-item.sh", $0 ? [] : ["--off"]); login = FileManager.default.fileExists(atPath: Self.loginFile)
+                    Toggle("Start at login", isOn: Binding(get: { login }, set: { on in
+                        login = on   // at once; the script runs behind it, then we look at what it really did
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            _ = run("install-login-item.sh", on ? [] : ["--off"])
+                            let real = FileManager.default.fileExists(atPath: Self.loginFile)
+                            DispatchQueue.main.async { login = real }
+                        }
                     }))
                     Toggle("Notify when a mode's time is over", isOn: $forgeNotify)
                 } footer: { Text("Level limits sets how long each mode stays on, and the mode after it.") }
@@ -1542,7 +1599,7 @@ struct DialView: View {
         HStack(spacing: 0) {
             ForEach(modes, id: \.value) { m in
                 let picked = dial.on && dial.level == m.value
-                Button { if live { app.choose(m.value) } } label: {
+                Button { if live { app.chooseNow(m.value) } } label: {
                     VStack(spacing: 5) {
                         Tile(level: m.value, size: 42, grey: panelLook == 2 || (panelLook == 1 && !picked), picked: picked).overlay(RoundedRectangle(cornerRadius: 15).stroke(.primary, lineWidth: picked ? 2 : 0).padding(-2))
                         Text(m.name).font(.system(size: 11, weight: picked ? .bold : .medium, design: .rounded))
@@ -1560,7 +1617,7 @@ struct DialView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
                 ForEach(durations, id: \.self) { d in
                     let on = dial.on && dial.picked == d
-                    Button { if live { app.stay(d) } } label: {
+                    Button { if live { app.stayNow(d) } } label: {
                         Text(durationName(d)).font(.system(size: 12, weight: on ? .bold : .medium, design: .rounded)).frame(maxWidth: .infinity, minHeight: 26)
                             .foregroundStyle(on ? (scheme == .dark ? Color.black : .white) : .primary)
                             .background(on ? solid : Color.primary.opacity(0.1), in: .capsule).contentShape(.capsule)
@@ -1662,7 +1719,7 @@ struct PanelSample: View {
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // An unknown word must not start a second full app: a wrong test name once did that.
-let knownFlags: Set<String> = ["--test-look", "--test-plan", "--test-timer", "--test-safety", "--test-follow", "--test-fans", "--test-record", "--test-pace", "--test-minute",
+let knownFlags: Set<String> = ["--test-look", "--test-plan", "--test-timer", "--test-safety", "--test-follow", "--test-fans", "--test-record", "--test-pace", "--test-latency", "--test-minute",
                                "--sheet", "--tips", "--panel", "--pill", "--open", "--settings", "--limits", "--schedule"]
 if let wrong = CommandLine.arguments.dropFirst().first(where: { $0.hasPrefix("--") && !knownFlags.contains($0) }) { print("unknown option \(wrong)"); exit(2) }
 // Debug: `WarmthMenu --test-look` checks the move from the old pill setting and quits. It uses its own settings, not yours. It stands before the defaults, because those count for every suite.
@@ -1945,6 +2002,41 @@ if CommandLine.arguments.contains("--tips") {
     delegate.dial.limits = readLimits(); delegate.rebuildMenu()
     for i in delegate.menu.items where i.toolTip != nil { print("\(i.title): \(i.toolTip!)") }
     exit(0)
+}
+// Debug: `HOME=/some/folder WarmthMenu --test-latency` presses every button handler and times how long the screen waits, then quits.
+// A button is instant when it gives the screen back inside one frame (16 ms); opening a window gets two, because macOS itself needs part of that. It changes the level file, so it only runs with its own HOME.
+if CommandLine.arguments.contains("--test-latency") {
+    guard home != NSHomeDirectory() else { print("Set HOME to an empty folder first: this test changes the level file."); exit(2) }
+    func ms(_ f: () -> Void) -> Double { let t = DispatchTime.now().uptimeNanoseconds; f(); return Double(DispatchTime.now().uptimeNanoseconds - t) / 1e6 }
+    func settle() { let end = Date().addingTimeInterval(10); while delegate.pending > 0, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } }
+    _ = run("warmth", ["set", "50"]); delegate.dial.limits = readLimits(); delegate.updateDial()
+    var rows: [(String, Double, Double)] = []   // button, old way (waits for the script), new way (answers at once)
+    for m in modes {
+        let old = ms { delegate.choose(m.value) }
+        let new = ms { delegate.chooseNow(m.value) }; settle()
+        rows.append((m.name, old, new))
+    }
+    for d in durations {
+        let old = ms { delegate.stay(d) }
+        let new = ms { delegate.stayNow(d) }; settle()
+        rows.append(("stay \(durationName(d))", old, new))
+    }
+    let old = ms { _ = run("warmth", ["off"]); delegate.tick(); delegate.rebuild() }   // how the switch used to work
+    let new = ms { delegate.toggle() }; settle()
+    rows.append(("power switch", old, new))
+    // Opening things: one number each, the first time (the window is built) and the second.
+    var opens: [(String, Double, Double)] = []
+    app.setActivationPolicy(.accessory); delegate.warmUp(); RunLoop.main.run(until: Date().addingTimeInterval(4))   // as after launch
+    for (name, f) in [("pop-up (pill click)", { delegate.openPanel() }), ("Settings", { delegate.openSettings() }), ("Level limits", { delegate.openLimits() }), ("Schedule", { delegate.openSchedule() })] as [(String, () -> Void)] {
+        delegate.closePanel()
+        let first = ms(f); RunLoop.main.run(until: Date().addingTimeInterval(0.3)); let second = ms(f); RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        opens.append((name, first, second)); delegate.closePanel()
+    }
+    print("opens                first   second")
+    for o in opens { print(o.0.padding(toLength: 20, withPad: " ", startingAt: 0), String(format: "%7.1f ms %7.1f ms", o.1, o.2), max(o.1, o.2) < 33 ? "ok" : "SLOW") }
+    print("button               before     now")
+    for r in rows { print(r.0.padding(toLength: 18, withPad: " ", startingAt: 0), String(format: "%7.1f ms %7.1f ms", r.1, r.2), r.2 < 16 ? "ok" : "SLOW") }
+    exit(rows.allSatisfy { $0.2 < 16 } && opens.allSatisfy { max($0.1, $0.2) < 33 } ? 0 : 1)
 }
 // Debug: `WarmthMenu --panel out.png -panelLook 1` draws the level strip in dark mode and quits (glass cannot be drawn to a file).
 if let i = CommandLine.arguments.firstIndex(of: "--panel"), i + 1 < CommandLine.arguments.count {
