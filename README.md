@@ -164,6 +164,7 @@ Nothing is connected to Claude until you run one of these. Each one copies your 
 | --- | --- | --- |
 | Chip at its limit, thermal state serious or critical, heat-check HOT | yes | yes |
 | Too many builds running (Forge has no fixed number) | yes | yes |
+| Outside Forge: a build that got a yes in the last 10 seconds counts too | yes | yes |
 | In Forge: another job started less than a minute ago and still runs | yes | yes |
 | Too many simulators booted | **no** | yes |
 

@@ -120,12 +120,39 @@ recent_start() { # [claim KIND]: prints why a new build or simulator must wait, 
     if ($kind) { truncate(F, 0); print F time, " $kind\n" }' "$support/last-start" "$busy" "${WARMTH_START_GAP:-60}" "${2:-}" 2>/dev/null
 }
 
+# ---- A yes is not a process yet. So each build that the gate lets through holds a place for a few seconds: several agents that ask at once cannot all get it.
+# Only for a mode with a fixed number of builds. Forge has recent_start. A line is "time pid", pid 0 = not seen running yet.
+starting_builds() { # MAX RUNNING: prints how many builds have a yes and do not run yet. With MAX (else "") it takes a place too, when one is free
+  local window=${WARMTH_CLAIM_S:-10} pids ps=
+  [[ $window != 0 ]] || { echo 0; return; }
+  pids=$(pgrep -x xcodebuild | paste -sd, -)
+  [[ -z $pids ]] || ps=$(ps -o pid=,etime= -p "$pids" 2>/dev/null)
+  (umask 077; mkdir -p "$support") 2>/dev/null
+  # One lock for look and write, so of two that ask at the same moment the second sees the first.
+  /usr/bin/perl -MFcntl=:flock -e '
+    my ($file, $window, $max, $running, $ps) = @ARGV; my $now = time;
+    open(F, "+>>", $file) or exit; flock(F, LOCK_EX) or exit; seek(F, 0, 0);
+    my @claims = grep { $now - $_->[0] >= 0 && $now - $_->[0] < $window } map { /^(\d+) (\d+)$/ ? [$1, $2] : () } <F>;
+    my %taken = map { $_->[1] => 1 } @claims;
+    for (split /\n/, $ps) {   # a build that runs now takes over its place, once
+      my ($pid, $d, $h, $m, $s) = /^\s*(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)/ or next;
+      next if $taken{$pid};
+      my $began = $now - ((($d // 0) * 24 + ($h // 0)) * 60 + $m) * 60 - $s;
+      for (@claims) { if (!$_->[1] && $began >= $_->[0] - 1) { $_->[1] = $pid; $taken{$pid} = 1; last } }
+    }
+    my $waiting = grep { !$_->[1] } @claims;
+    print $waiting;
+    push @claims, [$now, 0] if $max && $running + $waiting < $max;
+    truncate(F, 0); print F "$_->[0] $_->[1]\n" for @claims;' "$support/claims" "$window" "$1" "$2" "$ps" 2>/dev/null
+}
+
 pace() { # [--json]: one = one heavy job at a time, steady = up to the limits when the work needs it, full = use the room
-  local pace=steady mode sims builds jobs boots advice
+  local pace=steady mode sims builds jobs boots advice soon
   mode=$(mode_name); fans
   sims=$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)
   builds=$(pgrep -x xcodebuild | wc -l)
   jobs=$(( max_builds - builds )); (( $(paused_jobs) == 0 )) || jobs=0   # paused ones go on first
+  (( max_builds >= no_limit )) || { soon=$(starting_builds "" "$builds"); jobs=$(( jobs - ${soon:-0} )); }
   boots=$(( max_simulators - sims ))
   if [[ $enabled != 1 ]]; then mode=off   # no mode is on: the saved numbers, and no push to fill them
   elif (( level < 50 )); then pace=one
@@ -327,6 +354,11 @@ case ${1:-} in
          (( max_threads >= no_limit )) && echo "ok: no fixed limit on threads" || echo "ok: use at most $max_threads threads in all"; exit 0
        fi
        why=$(recent_start); [[ -z $why ]] || hold "$why"
+       if (( ${max_builds:-99} < no_limit )); then   # builds that got a yes a moment ago count too
+         claim=; [[ $what == build && -n $start ]] && claim=$max_builds
+         soon=$(starting_builds "$claim" "$builds")
+         (( builds + ${soon:-0} >= max_builds )) && hold "$(( builds + soon )) of $max_builds builds run or start now"
+       fi
        # Last, so this line is only shown when a build may start.
        if (( sims >= ${max_simulators:-99} )); then
          full="simulators $((sims)) of $max_simulators: do not boot new ones; builds are allowed"

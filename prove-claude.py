@@ -108,7 +108,7 @@ def old_servers():
 
 def now(servers):
     print("\n1. The Mac as it is now")
-    env = dict(os.environ, WARMTH_START_GAP="0")   # the question must not count as the start of a job
+    env = dict(os.environ, WARMTH_START_GAP="0", WARMTH_CLAIM_S="0")   # the question must not count as the start of a job
     for attempt in range(2):   # the Mac can change between two questions, so a difference gets one more try
         said = {"warmth go": ask_script(DIR + "/warmth", env), "Gate (Claude Code)": ask_gate(env)}
         said.update({"Server in " + n: ask_server(a, env) for n, a in servers.items()})
@@ -123,7 +123,7 @@ PGREP = '#!/bin/bash\ncase "$*" in *launchd_sim*) n=$SIMS;; *xcodebuild*) n=$BUI
 MEMORY = '#!/bin/bash\necho "System-wide memory free percentage: $FREE%"\n'
 SYSCTL = '#!/bin/bash\ncase "$2" in hw.ncpu) echo 10;; vm.loadavg) echo "{ $LOAD 1 1 }";; vm.swapusage) echo "used = $SWAP.00M";; esac\n'
 LEVEL = "level=75\nenabled=1\nmax_chip_c=78\nmax_threads=4\nmax_simulators=3\nmax_builds=2\n"
-COOL = {"CHIP": "50", "THERMAL": "nominal", "SIMS": "0", "BUILDS": "0", "FREE": "60", "LOAD": "2", "SWAP": "0", "WARMTH_START_GAP": "0"}
+COOL = {"CHIP": "50", "THERMAL": "nominal", "SIMS": "0", "BUILDS": "0", "FREE": "60", "LOAD": "2", "SWAP": "0", "WARMTH_START_GAP": "0", "WARMTH_CLAIM_S": "0"}
 CASES = [("cool and quiet", {}, (True, True)), ("chip at its limit", {"CHIP": "78"}, (False, False)), ("macOS says serious", {"THERMAL": "serious"}, (False, False)),
          ("too many builds", {"BUILDS": "2"}, (False, False)), ("too many simulators", {"SIMS": "3"}, (True, False)),
          ("memory almost full", {"FREE": "5"}, (False, False)), ("high load and swap", {"LOAD": "20", "SWAP": "8000"}, (False, False))]
@@ -203,13 +203,15 @@ def made_up():
             said = ask_script(t + "/warmth", env)[0], run(begin[0], env, begin[1]).returncode != 2
             line(said == (right, right), "%-36s %s" % (name, "yes" if right else "HOLD") if said == (right, right) else "%s must be %s. Script and gate: %s" % (name, right, said))
         os.remove(note)
-        env["BUILDS"] = "0"
-        for level, right in ((100, 1), (75, 5)):
+        env.update(BUILDS="0", WARMTH_CLAIM_S="10")
+        for level, right in ((100, 1), (75, 2), (55, 1)):
             with open(os.path.join(t, ".nook-warmth-level"), "w", encoding="utf-8") as f:
                 f.write("level=%d\nenabled=1\nmax_chip_c=%d\nmax_threads=%d\nmax_simulators=%d\nmax_builds=%d\n" % ((level,) + LIMITS[level]))
+            if os.path.exists(support + "/claims"):
+                os.remove(support + "/claims")
             with ThreadPoolExecutor(5) as pool:
                 yes = sum(r.returncode == 0 for r in pool.map(lambda _: run(begin[0], env, begin[1]), range(5)))
-            line(yes == right, "%s, 5 builds ask at the same moment: %d may start" % ("Forge" if level == 100 else "Build", yes))
+            line(yes == right, "%s, 5 builds ask at the same moment: %d may start" % ({100: "Forge", 75: "Build", 55: "Design"}[level], yes))
 
 
 if __name__ == "__main__":
