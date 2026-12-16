@@ -1,6 +1,7 @@
 # compiled binaries
 /sensors
 /WarmthMenu
+/WarmthMenu.new
 
 # local backups and screenshots
 backup-*/

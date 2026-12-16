@@ -19,7 +19,7 @@ It compares the answers of `warmth go`, the gate and the server, now and with ma
 ## Switch it all off
 
 ```bash
-cd ~/Code/mac-heat-check
+cd mac-claude-dial                # the folder you cloned
 ./connect-claude.sh --mcp off     # server, in Claude Code and Claude Desktop
 ./connect-claude.sh --hook off    # build gate
 ./connect-claude.sh --rules off   # instructions
@@ -54,7 +54,7 @@ ls -la ~/.claude.json.warmth-backup-* ~/.claude/settings.json.warmth-backup-* ~/
 cp -p ~/.claude/settings.json.warmth-backup-DATE-TIME ~/.claude/settings.json
 ```
 
-A backup also undoes everything else that changed in that file since then, so the commands above are the better way. There was no `CLAUDE.md` before, so it has no backup.
+A backup also undoes everything else that changed in that file since then, so the commands above are the better way.
 
 ## The pace of each mode
 
@@ -71,7 +71,7 @@ Claude may ask you for Forge or a higher mode and say why. It never turns the di
 - Too many simulators holds only commands that boot a new one: `simctl boot`, and `xcodebuild test` when `-destination` names a simulator (by `id=` or `name=`) that is not booted. Builds, `swift test` and fastlane go on. No simulator is closed.
 - When the gate cannot tell which simulator a test uses (no `-destination`, or a variable in it), it lets the test run. It compares only the name, not the iOS version. It also does not see `simctl bootstatus -b`, the Simulator app, or a simulator that fastlane boots.
 - A hot chip, thermal state serious or critical, heat-check HOT and too many builds hold everything.
-- `warmth go` without a word is the strict question, the same as `warmth go simulator`. A gate installed before this change asks that, so it holds builds too until you run `--hook on` again.
+- `warmth go` without a word is the strict question, the same as `warmth go simulator`.
 - The server and the gate ask the same `warmth go`, so they use the same rules, also the heat-check verdict (memory and load). The Mac can change between the two questions: then the hold wins.
 - If `warmth go` gives no clear answer, the server says no, and the gate lets the command run.
 - The gate works at once, also in sessions that are already open.

@@ -6,10 +6,12 @@
 # --start: a yes counts as the start of the job. In Forge the next one waits about a minute.
 # Exit 2 = blocked, with advice for Claude. Every error lets the command run: a broken gate must not stop work.
 # It only advises Claude. It is not a security check, and a hidden command can pass it.
+# Other tools: it reads the command the way Claude Code, Codex, Gemini CLI, Grok and Antigravity send it (see TESTING.md).
+# Antigravity wants its answer as JSON on stdout, so for it a hold is {"decision":"deny"} with exit 0.
 # Switch on or off: ./connect-claude.sh --hook on | off
 input=$(cat)
 [[ $input =~ xcodebuild|swift|simctl|fastlane ]] || exit 0   # fast way out for almost every command
-command=$(/usr/bin/jq -r '.tool_input.command // empty' <<< "$input" 2>/dev/null) || exit 0
+command=$(/usr/bin/jq -r '.tool_input.command // .toolInput.command // .toolCall.args.CommandLine // .command // empty' <<< "$input" 2>/dev/null) || exit 0
 
 # The heavy word must start a command: at the start of a line or after ; & | ( or `, maybe behind VAR=x, nice, time, env or a path.
 start='(^|[;&|(`]|\b(then|do|else)[[:space:]])[[:space:]]*'
@@ -54,6 +56,7 @@ test_boots() { # does an xcodebuild test name a simulator that is not booted?
 }
 
 warmth=${WARMTH_BIN:-WARMTH_PATH}
+[[ -x $warmth ]] || warmth="$(cd "$(dirname "$0")" && pwd)/warmth"   # not installed as a copy: the one beside this file
 [[ -x $warmth ]] || exit 0
 kind=build
 by=
@@ -66,16 +69,18 @@ if [[ $? != 1 ]]; then   # only a clear "hold" blocks
   [[ $kind != simulator ]] || (umask 077; note_boots "$by") 2>/dev/null
   exit 0
 fi
-queue="run \`$warmth wait $kind\` with run_in_background: it ends when there is room and wakes you, then run this command again"
+deny() { # the reason: tell the tool to hold, in the form it reads
+  if /usr/bin/jq -e '.toolCall' <<< "$input" >/dev/null 2>&1; then /usr/bin/jq -cn --arg r "$1" '{decision:"deny",reason:$r}'; exit 0; fi
+  echo "$1" >&2; exit 2
+}
+queue="run \`$warmth wait $kind\` in the background (run_in_background in Claude Code): it ends when there is room and wakes you, then run this command again"
 rule=$(head -1 "$said")
 name=Build; [[ $kind != simulator ]] || name=Simulator
 tell="When it is in the queue, tell the user in these words: \"$name in queue · ${rule:-Mac is busy}\""
 
 if [[ $rule == simulators* ]]; then
-  echo "Warmth: hold. $rule. Use a booted simulator, or shut down one you started yourself. Run a build as its own command. Only when you must have a new one: $queue. $tell. Do not go around this hold; if it lasts, tell the user." >&2
-  exit 2
+  deny "Warmth: hold. $rule. Use a booted simulator, or shut down one you started yourself. Run a build as its own command. Only when you must have a new one: $queue. $tell. Do not go around this hold; if it lasts, tell the user."
 fi
 # Say why, so Claude knows if waiting helps. Without an answer the message is the same, only without numbers.
 why=$(/usr/bin/perl -e 'alarm 1; exec @ARGV' "$warmth" status --json 2>/dev/null | /usr/bin/jq -r '"chip \(.chip_temp_c) of \(.chip_limit_c) C, \(.simulators_booted) simulators (\(.max_simulators | if . >= 99 then "no fixed limit" else "limit \(.)" end)), \(.xcodebuild_running) builds (\(.max_builds | if . >= 99 then "no fixed limit" else "limit \(.)" end))"' 2>/dev/null)
-echo "Warmth: hold. ${rule:-No new heavy job now}${why:+ ($why)}. Do not poll. Queue it: $queue. $tell. Do light work until then. Do not go around this hold; if it lasts, tell the user." >&2
-exit 2
+deny "Warmth: hold. ${rule:-No new heavy job now}${why:+ ($why)}. Do not poll. Queue it: $queue. $tell. Do light work until then. Do not go around this hold; if it lasts, tell the user."

@@ -3,6 +3,7 @@
 # Usage: ./connect-claude.sh --mcp on|off    the warmth server, for Claude Code and Claude Desktop (restart Desktop after it)
 #        ./connect-claude.sh --hook on|off   the gate that holds heavy jobs in EVERY Claude Code session on this Mac
 #        ./connect-claude.sh --rules on|off  the instruction block (claude-rules.md) in ~/.claude/CLAUDE.md
+#        ./connect-claude.sh --rules print   show that block, with the path of this folder filled in
 # Run --hook on and --rules on again after warmth-gate.sh or claude-rules.md changes: they install a copy.
 # Each settings file is copied to <file>.warmth-backup-<time> before it changes.
 set -euo pipefail
@@ -22,6 +23,12 @@ merge() { # file, jq filter, jq arguments: change a JSON file, or leave it as it
   cp -p "$file" "$file.warmth-backup-$(date +%Y%m%d-%H%M%S)"
   cat "$tmp" > "$file"; rm -f "$tmp"   # cat keeps the file's permissions and links
 }
+block() { # the instruction block with the path of this folder filled in: ~ for the home folder, spaces escaped
+  local path home='~'
+  path=$(printf '%q' "$dir/warmth")
+  path=${path/#"$HOME"/$home}
+  sed "s|WARMTH_PATH|$(printf '%s' "$path" | sed 's/[\\&|]/\\&/g')|g" "$dir/claude-rules.md"
+}
 rules() { # on|off: take the old block out of CLAUDE.md, and for "on" put the new one at the end. The rest of the file stays.
   local file="$HOME/.claude/CLAUDE.md" tmp
   mkdir -p "$HOME/.claude"; [[ -e $file ]] || touch "$file"
@@ -29,7 +36,7 @@ rules() { # on|off: take the old block out of CLAUDE.md, and for "on" put the ne
   [[ $(grep -c 'warmth:start' "$file") == $(grep -c 'warmth:end' "$file") ]] || { echo "$file has a broken warmth block, so it was not changed." >&2; exit 1; }
   tmp=$(mktemp "$file.XXXXXX")
   sed '/<!-- warmth:start -->/,/<!-- warmth:end -->/d' "$file" > "$tmp"
-  if [[ $1 == on ]]; then cat "$dir/claude-rules.md" >> "$tmp"; fi
+  if [[ $1 == on ]]; then block >> "$tmp"; fi
   cp -p "$file" "$file.warmth-backup-$(date +%Y%m%d-%H%M%S)"
   cat "$tmp" > "$file"; rm -f "$tmp"
 }
@@ -55,6 +62,7 @@ case "${1:-} ${2:-}" in
     rm -f "$hook"
     echo "Gate is off." ;;
   "--rules on") rules on; echo "The instruction block is in ~/.claude/CLAUDE.md." ;;
+  "--rules print") block ;;
   "--rules off") rules off; echo "The instruction block is out of ~/.claude/CLAUDE.md." ;;
-  *) echo "usage: connect-claude.sh --mcp on|off | --hook on|off | --rules on|off" >&2; exit 2 ;;
+  *) echo "usage: connect-claude.sh --mcp on|off | --hook on|off | --rules on|off|print" >&2; exit 2 ;;
 esac

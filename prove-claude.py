@@ -86,7 +86,7 @@ def connected():
     hooks = config(HOME + "/.claude/settings.json").get("hooks", {}).get("PreToolUse", [])
     line(any("warmth-gate.sh" in h.get("command", "") for e in hooks for h in e.get("hooks", [])), "Claude Code runs the gate before each command")
     line(read(GATE) == read(DIR + "/warmth-gate.sh").replace("WARMTH_PATH", DIR + "/warmth"), "the installed gate is the newest one")
-    line(read(DIR + "/claude-rules.md").strip() in read(HOME + "/.claude/CLAUDE.md"), "the instruction block is in CLAUDE.md, and is the newest one")
+    line(run([DIR + "/connect-claude.sh", "--rules", "print"]).stdout.strip() in read(HOME + "/.claude/CLAUDE.md"), "the instruction block is in CLAUDE.md, and is the newest one")
     servers = {}
     for name, path in CONFIGS.items():
         s = config(path).get("mcpServers", {}).get("warmth")

@@ -4,11 +4,13 @@ A small macOS menu bar dial that sets how warm your Mac may run, plus two comman
 
 The limit is advice for your own scripts: by default it does not touch the Mac. Scripts ask `warmth go build` before they start a heavy job.
 
+It is made for running Claude Code on a Mac that you keep using, and tested with that only. The dial and the command line tools work with anything; see [Add your own AI tool](#add-your-own-ai-tool).
+
 ## What is here
 
 | File | What it does |
 | --- | --- |
-| `WarmthMenu.swift` | Menu bar app. Left click: glass pop-up with the six power levels. Right click: menu with Settings (looks, level limits, weekly schedule) |
+| `WarmthMenu.swift` | Menu bar app. Left click: glass pop-up with five modes (Sleep, Lap, Design, Build, Forge). Right click: menu with Settings (looks, level limits, weekly schedule) |
 | `warmth` | Sets the warmth level (1-100) and answers "may a heavy job start?" |
 | `heat-check` | One short report: temperature, load, memory, simulators, verdict |
 | `sensors.swift` | Reads the temperature sensors |
@@ -16,9 +18,9 @@ The limit is advice for your own scripts: by default it does not touch the Mac. 
 | `warmth_mcp.py` | Local MCP server: Claude can read the limits and ask before a heavy job |
 | `warmth-gate.sh` | Claude Code hook: holds builds, tests and simulators while the Mac is too warm |
 | `connect-claude.sh` | Switches the server and the hook on or off |
+| `ai-check.sh`, `TESTING.md` | Set up your AI tool and test that it obeys Warmth |
 | `claude-rules.md` | The instruction block for `~/.claude/CLAUDE.md` |
 | `CONNECT.md` | What is connected to Claude, and how to switch it off |
-| `HANDOFF.md` | State of the project, for moving it to another Claude project |
 | `warmth-watchdog.sh` | Lets paused builds go on if the app crashes |
 | `EFFICIENCY.md` | What the app costs in the background, measured |
 
@@ -27,10 +29,16 @@ The limit is advice for your own scripts: by default it does not touch the Mac. 
 Needs an Apple silicon Mac, macOS 26 or later (the pop-up uses Liquid Glass) and the Xcode command line tools.
 
 ```bash
+git clone https://github.com/dannydubinko/mac-claude-dial.git
+cd mac-claude-dial
 swiftc -O sensors.swift -o sensors
 swiftc -O WarmthMenu.swift -o WarmthMenu
 ./install-login-item.sh
 ```
+
+There is no download to install: you build it yourself. The login item and the Claude parts hold the full path of this folder. Before you move it, run `./install-login-item.sh --remove` and switch the Claude parts off, then set them up again from the new place.
+
+The moon in the pop-up is **Hide**: it turns the screen and keyboard light all the way down. A key or the mouse brings them back.
 
 ## The pill
 
@@ -43,7 +51,9 @@ Settings has three tabs: Menu bar icon, Main panel (what opens when you click th
 | Text and icon colour | Grey (default), Soft white, Lilac, Warm, Follows level (the colour changes with the level) |
 | Pill opacity | 40, 60, 80, 100% (default): the background only, for the Full pill. The text stays at full strength |
 | Menu bar pill | Full, Outline, Plain (no background), Icon |
-| Panel colours | Midnight, Prism, Pulse: the colours of the pop-up |
+| Panel colours | Midnight, Prism, Pulse, Amber: the colours of the pop-up |
+| Tile icon | Auto (default), White, Black: the icon on the coloured tiles |
+| Fan speed | Shown while the fans work, or the fan icon all the time |
 
 Plain and Icon get their colour from macOS. Outline uses the text colour; on a light menu bar its text is black.
 
@@ -157,9 +167,31 @@ Nothing is connected to Claude until you run one of these. Each one copies your 
 | In Forge: another job started less than a minute ago and still runs | yes | yes |
 | Too many simulators booted | **no** | yes |
 
+## Add your own AI tool
+
+Warmth is built and tested with Claude Code. [TESTING.md](TESTING.md) has setup steps and a test for Codex, Gemini CLI, Antigravity and Grok Build. None of those is tested with the real tool yet. Pull requests are welcome.
+
+For another tool:
+
+| Step | What to do |
+| --- | --- |
+| Ask first (no code) | In the tool's instruction file, tell it to run `warmth go build` before a build or test and `warmth go simulator` before it boots a simulator. Exit 1 means hold. `warmth wait build` ends when there is room. [claude-rules.md](claude-rules.md) is a model |
+| Read the limits (settings) | Add `warmth_mcp.py` as a local (stdio) MCP server: command `/usr/bin/python3`, argument the full path of the file |
+| Hold jobs (small script) | Use the tool's hook that runs before a command and point it at `warmth-gate.sh`. It reads the formats of Claude Code, Codex, Gemini CLI, Grok and Antigravity, and holds with exit 2 and a reason on stderr (JSON for Antigravity) |
+| Slow and pause jobs (app code) | "Follows the dial" only knows Claude Code: see `isClaude` in `WarmthMenu.swift` |
+
+Check that your hook really holds. The gate lets a command run when it cannot read it, so a wrong format fails without a word.
+
+## Known limits
+
+- Temperatures, fan speeds and Hide use private Apple calls, so a macOS update may break them.
+- Fans near their maximum were tested with made-up readings only.
+- Hide was tested on the built-in screen and keyboard only.
+- The gate reads the text of a command. It can miss a hidden command, or hold one that only mentions a build.
+- "Follows the dial" knows a job by its parent processes. A job that cut that link (`nohup`, a daemon) is not seen, and a paused test can fail.
+
 ## Good to know
 
-- Temperatures use private Apple calls, so a macOS update may break them.
 - Settings are plain text files in your home folder, named `.nook-warmth-*`. Your own limits are in `.nook-warmth-limits`.
 - Forge goes back to Build by itself after 2 hours (1 or 4 in Settings).
 - The schedule changes the level when a block starts. After the block the level from before comes back.

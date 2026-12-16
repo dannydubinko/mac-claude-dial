@@ -13,6 +13,8 @@
 #                              Forge has no fixed number of jobs: there a build or simulator waits while another one started less than a minute ago
 #        warmth go thread      may one more worker thread start? Only heat, load and memory count, not simulators or builds
 #        warmth go             the strict question, the same as `go simulator`: may any heavy job start?
+#        warmth drill [MIN]    a test: `warmth go` says hold for MIN minutes (10, at most 30), to see that your AI tool obeys. It never loosens a limit
+#        warmth drill off      end the test and say who asked while it ran
 #        warmth pace           how hard Claude may work in this mode, and how many more jobs fit by number (--json: the same as JSON)
 #                              It counts only. `warmth go` still decides about each job
 #                              The fans count too: in Build much cooling left = 1 more build and thread, in Build and Forge almost none left while the chip gets warmer = hold
@@ -239,6 +241,28 @@ jobs_now() {
   [[ ! -s $support/sims-off ]] || echo "Shut down for now: $(cut -d' ' -f3- "$support/sims-off" | paste -sd, -)"
 }
 
+# ---- The drill: a hold on purpose, so a user can see that an AI tool asks and obeys. It can only hold, never allow, and it ends by itself. ----
+drill_left() { # seconds left, 0 without a drill
+  local until=
+  read -r until 2>/dev/null < "$support/drill"
+  [[ $until =~ ^[0-9]{1,12}$ ]] && (( until > $(date +%s) )) && echo $(( until - $(date +%s) )) || echo 0
+}
+drill() { # [MINUTES] | off
+  local min=${1:-10} hook asked
+  if [[ $min == off ]]; then
+    hook=$(grep -c ' --start ' "$support/drill-log" 2>/dev/null); asked=$(grep -c ' ask ' "$support/drill-log" 2>/dev/null)
+    rm -f "$support/drill" "$support/drill-log"
+    echo "Test hold is off."
+    echo "Asked while it ran: by the hook ${hook:-0}, directly or by the MCP server ${asked:-0}."
+    return
+  fi
+  [[ $min =~ ^([1-9]|[12][0-9]|30)$ ]] || { echo "usage: warmth drill [1-30 minutes] | off" >&2; exit 2; }
+  (umask 077; mkdir -p "$support") || exit 2
+  rm -f "$support/drill-log"
+  echo $(( $(date +%s) + min * 60 )) > "$support/drill"
+  echo "Test hold is on for $min min: every session on this Mac is told to hold. End it: warmth drill off"
+}
+
 is_level() { [[ " $levels " == *" $1 "* ]]; }
 drop_custom() { # level: take its line out of the custom file
   [[ -f $custom ]] || return 0
@@ -264,6 +288,7 @@ limits() {
 }
 
 case ${1:-} in
+  drill) drill "${2:-}" ;;
   limits) shift; limits "$@" ;;
   set) [[ ${2:-} =~ ^([1-9][0-9]?|100)$ ]] || { echo "warmth must be 1-100" >&2; exit 2; }
        write_file "$2" 1; echo "Warmth $2 is on." ;;
@@ -281,6 +306,10 @@ case ${1:-} in
        [[ $what == build || $what == simulator || $what == thread ]] && [[ -z $start || $start == --start ]] || { echo "usage: warmth go [build|simulator|thread] [--start]" >&2; exit 2; }
        # Only the reason, in words for the user. `wait` and the gate put "Build in queue" before it: here nothing is in a queue yet.
        hold() { [[ $chip == "?" ]] && echo "$1" || echo "$1 · chip $chip°C"; exit 1; }
+       if (( $(drill_left) > 0 )); then
+         echo "$(date +%s) ${start:-ask} $what" >> "$support/drill-log"
+         echo "test drill: a hold on purpose, $(drill_left) s left"; exit 1
+       fi
        read -r chip thermal < <(live)
        [[ $enabled == 1 ]] || { echo "ok: the warmth limit is off"; exit 0; }
        [[ $thermal == serious || $thermal == critical ]] && hold "macOS heat state $thermal"
@@ -323,5 +352,5 @@ case ${1:-} in
          unknown) ;;
          *) echo "Fans: $(awk -v h="$fan_headroom" 'BEGIN{printf "%.0f", h*100}')% of their cooling is left.$( (( fan_bonus )) && echo " That gives 1 more build and thread, counted above.")$([[ $fan_state == hold ]] && echo " The chip gets warmer: no new jobs now.")" ;;
        esac ;;
-  *) echo "usage: warmth [status [--json]|set N|timer SEC THEN|timer off|on|off|table|pace [--json]|limits|go [build|simulator|thread]|wait KIND|jobs]" >&2; exit 2 ;;
+  *) echo "usage: warmth [status [--json]|set N|timer SEC THEN|timer off|on|off|table|pace [--json]|limits|go [build|simulator|thread]|wait KIND|jobs|drill]" >&2; exit 2 ;;
 esac
