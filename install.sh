@@ -31,7 +31,7 @@ remove() { # folder
 }
 
 main() { # everything is in functions, so bash has read the whole script before it runs a line of it
-  local claude=ask src=${BASH_SOURCE[0]:-} dir here= answer
+  local claude=ask src=${BASH_SOURCE[0]:-} dir here= answer used= connected=
   local repo=${THROTTLE_REPO:-https://github.com/dannydubinko/mac-throttle.git}
   case ${1:-} in
     "") ;;
@@ -76,8 +76,18 @@ main() { # everything is in functions, so bash has read the whole script before 
     for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x MacThrottleMenu >/dev/null || break; sleep 0.5; done
     "$dir/throttle-watchdog.sh" --now || true   # nothing may stay paused
   fi
+  # Looked up before the app starts and writes its files.
+  [[ ! -f $HOME/.mac-throttle-level && ! -f $HOME/.nook-warmth-level ]] || used=1
+  ! grep -qs throttle-gate "$HOME/.claude/settings.json" || connected=1
   "$dir/install-login-item.sh"
 
+  # An update of a connected Mac asks nothing. The hook and the rules are copies, so they are renewed;
+  # the server runs from the folder and is left alone, so that "--set on" stays on.
+  if [[ $claude == ask && -n $connected ]]; then
+    claude=keep
+    "$dir/connect-claude.sh" --hook on
+    if grep -qs 'throttle:start' "$HOME/.claude/CLAUDE.md"; then "$dir/connect-claude.sh" --rules on; fi
+  fi
   if [[ $claude == ask ]]; then
     claude=no
     if have_claude && { : </dev/tty; } 2>/dev/null; then
@@ -96,9 +106,10 @@ main() { # everything is in functions, so bash has read the whole script before 
   fi
 
   say ""
-  say "Done. Click the ring in your menu bar and pick a mode: until then nothing is held back."
+  if [[ -n $used ]]; then say "Done. Your mode and settings are as they were."
+  else say "Done. Click the ring in your menu bar and pick a mode: until then nothing is held back."; fi
   if [[ $claude == yes ]]; then say "Restart Claude, or start a new session."
-  else say "To connect Claude Code later:  \"$dir/install.sh\" --claude"; fi
+  elif [[ -z $connected ]]; then say "To connect Claude Code later:  \"$dir/install.sh\" --claude"; fi
   say "To remove it:  \"$dir/install.sh\" --remove"
 }
 
