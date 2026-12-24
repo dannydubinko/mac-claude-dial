@@ -211,7 +211,15 @@ struct Limits: Equatable {
         if min(threads, sims, builds) >= noLimit { return ["no fixed job limit"] }
         return [(threads, "thread"), (sims, "simulator"), (builds, "build")].map { $0 >= noLimit ? "any \($1)s" : plural($0, $1) }
     }
+    // The pop-up's three boxes: how many run, out of how many may. Threads cannot be counted, so that box has only the number that may.
+    func boxes(sims running: Int, builds runningBuilds: Int) -> [Box] {
+        func box(_ run: Int, _ limit: Int, _ word: String) -> Box {
+            limit >= noLimit ? Box(value: "\(run)", label: "\(word)s, no limit") : Box(value: "\(run) of \(limit)", label: limit == 1 ? word : "\(word)s")
+        }
+        return [Box(value: threads >= noLimit ? "any" : "\(threads)", label: threads == 1 ? "thread max" : "threads max"), box(running, sims, "simulator"), box(runningBuilds, builds, "build")]
+    }
 }
+struct Box: Equatable { let value, label: String }
 func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
 // The `warmth` script owns every limit. The app only asks it, and asks it to change one.
 func readLimits() -> [Int: Limits] {
@@ -1109,6 +1117,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         put(\.chip, Int(chip))
         if pending == 0 { put(\.level, s.level); put(\.on, s.on) }   // a command is running: the screen already shows the answer
         put(\.now, Limits(chip: s.chipMax, threads: s.threads + more, sims: s.sims, builds: s.builds + more))
+        let heavy = myProcesses(["launchd_sim", "xcodebuild"]), running = heavy.filter { $0.name == "xcodebuild" }.count   // counted as in the status file
+        put(\.builds, running); put(\.sims, heavy.count - running)
         put(\.schedule, week.summary(at: now))
         if pending == 0 { put(\.timed, s.on && t.until > 0); put(\.picked, t.until > 0 ? t.until - t.from : 0) }
         let f = engine.fanNow
@@ -1658,6 +1668,8 @@ final class Dial: ObservableObject {
     @Published var on = false
     @Published var chip: Int?
     @Published var now = Limits()                // limits of the level in use
+    @Published var sims = 0         // simulators booted now
+    @Published var builds = 0       // builds that run now
     @Published var limits: [Int: Limits] = [:]   // limits of all six levels
     @Published var schedule = ""
     @Published var timed = false    // a timer runs
@@ -1734,6 +1746,17 @@ struct DialView: View {
             }
         }.opacity(dial.on ? 1 : 0.4).disabled(!dial.on)
     }
+    // In use out of allowed, one box each.
+    var counts: some View {
+        HStack(spacing: 6) {
+            ForEach(dial.now.boxes(sims: dial.sims, builds: dial.builds), id: \.label) { b in
+                VStack(spacing: 1) {
+                    Text(b.value).font(.system(size: 15, weight: .bold, design: .rounded)).monospacedDigit()
+                    Text(b.label).font(.system(size: 11, weight: .medium)).foregroundStyle(.primary.opacity(0.75)).lineLimit(1).minimumScaleFactor(0.8)
+                }.frame(maxWidth: .infinity, minHeight: 40).background(.primary.opacity(0.1), in: .rect(cornerRadius: 11)).accessibilityElement(children: .combine)
+            }
+        }.opacity(dial.on ? 1 : 0.4)
+    }
     func heatBar(_ height: CGFloat) -> some View {
         Capsule().fill(.primary.opacity(0.12)).frame(height: height)
             .overlay(alignment: .leading) {
@@ -1778,11 +1801,7 @@ struct DialView: View {
                     if dial.on { Text("up to \(dial.now.chip)°C").foregroundStyle(.primary.opacity(0.75)) }
                 }.font(.system(size: 14, design: .rounded))
                 if detail == 0 {
-                    HStack(spacing: 6) {
-                        ForEach(dial.now.words(), id: \.self) {
-                            Text($0.prefix(1).uppercased() + $0.dropFirst()).font(.system(size: 12, weight: .semibold)).frame(maxWidth: .infinity, minHeight: 30).background(.primary.opacity(0.1), in: .rect(cornerRadius: 11))
-                        }
-                    }.opacity(dial.on ? 1 : 0.4)
+                    counts
                 }
                 VStack(spacing: 6) {
                     HStack {
@@ -1812,7 +1831,7 @@ struct PanelSample: View {
     let dial: Dial, app: App
     var body: some View {
         let d = DialView(dial: dial, app: app)
-        VStack(spacing: 12) { d.strip; d.stay; d.heatBar(10); if !dial.fanRPM.isEmpty { d.fanRow } }.padding(16).frame(width: 340).background(Color(white: 0.16))
+        VStack(spacing: 12) { d.strip; d.stay; d.counts; d.heatBar(10); if !dial.fanRPM.isEmpty { d.fanRow } }.padding(16).frame(width: 340).background(Color(white: 0.16))
     }
 }
 
@@ -1939,6 +1958,8 @@ if CommandLine.arguments.contains("--test-timer") {
         ("Forge goes back to Build, Build to Lap", defaultGoBack[100] == 75 && defaultGoBack[75] == 35),
         ("every mode goes back to one that exists", modes.allSatisfy { m in modes.contains { $0.value == defaultGoBack[m.value] } }),
         ("limits in words", Limits(threads: 4, sims: 1, builds: 2).words() == ["4 threads", "1 simulator", "2 builds"] && Limits(threads: 99, sims: 99, builds: 99).words() == ["no fixed job limit"] && Limits(threads: 99, sims: 4, builds: 99).words() == ["any threads", "4 simulators", "any builds"]),
+        ("boxes: in use of allowed", Limits(threads: 4, sims: 3, builds: 1).boxes(sims: 2, builds: 1).map { "\($0.value) \($0.label)" } == ["4 threads max", "2 of 3 simulators", "1 of 1 build"]),
+        ("boxes without a limit", Limits(threads: 99, sims: 99, builds: 99).boxes(sims: 0, builds: 3).map { "\($0.value) \($0.label)" } == ["any threads max", "0 simulators, no limit", "3 builds, no limit"]),
         ("never back to Forge, itself or nothing", [100, 75, 0, 42].allSatisfy { ![100, 75, 0, 42].contains(goBack(75, $0)) })]
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
@@ -2160,6 +2181,7 @@ if CommandLine.arguments.contains("--test-latency") {
 // Debug: `WarmthMenu --panel out.png -panelLook 1` draws the level strip in dark mode and quits (glass cannot be drawn to a file).
 if let i = CommandLine.arguments.firstIndex(of: "--panel"), i + 1 < CommandLine.arguments.count {
     delegate.dial.level = 55; delegate.dial.on = true; delegate.dial.chip = 61; delegate.dial.now = Limits(chip: 68, threads: 3, sims: 2, builds: 1)
+    delegate.dial.sims = 1; delegate.dial.builds = 1
     delegate.dial.timed = true; delegate.dial.picked = 14400; delegate.dial.done = 0.37; delegate.dial.left = "2 h 31 min left"; delegate.dial.after = "Lap"
     delegate.dial.fanRPM = [2820, 3030]; delegate.dial.fanBusy = 17; delegate.dial.fanLeft = 83
     MainActor.assumeIsolated {
