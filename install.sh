@@ -64,7 +64,7 @@ main() { # everything is in functions, so bash has read the whole script before 
     git -C "$dir" pull --quiet --ff-only || say "Could not update it, so the copy that is there is built."
   fi
 
-  say "Building. This can take a few minutes."
+  say "Building. This takes about a minute."
   swiftc -O "$dir/sensors.swift" -o "$dir/sensors"
   swiftc -O "$dir/MacThrottleMenu.swift" -o "$dir/MacThrottleMenu.new"
   mv "$dir/MacThrottleMenu.new" "$dir/MacThrottleMenu"
