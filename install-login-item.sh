@@ -1,5 +1,5 @@
 #!/bin/bash
-# install-login-item.sh: start WarmthMenu when you log in. No sudo.
+# install-login-item.sh: start MacThrottleMenu when you log in. No sudo.
 # Usage: ./install-login-item.sh            install (starts it now too, if it is not running)
 #        ./install-login-item.sh --remove   stop starting it at login, and quit it now (the watchdog too)
 #        ./install-login-item.sh --off      stop starting it at login, but leave it running now
@@ -7,19 +7,41 @@
 #        ./install-login-item.sh --watchdog-off  unload the watchdog
 # A plain install never loads the watchdog. Only the safety actions and "Claude follows the dial" need it, and both are off by default.
 set -euo pipefail
-label="local.warmthmenu"
+label="local.macthrottlemenu"
 dir="$(cd "$(dirname "$0")" && pwd)"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 domain="gui/$(id -u)"
-guard="local.warmthwatchdog"
+guard="local.macthrottlewatchdog"
 guard_plist="$HOME/Library/LaunchAgents/$guard.plist"
 
+# Once, on a Mac that had the app under its old name, Warmth: stop it and take its settings along. Nothing of yours is overwritten.
+had_guard=
+move_old() {
+  local agents="$HOME/Library/LaunchAgents" support="$HOME/Library/Application Support" from to
+  [[ -e $agents/local.warmthmenu.plist || -e $HOME/.nook-warmth-level || -d $support/WarmthDial ]] || pgrep -x WarmthMenu >/dev/null || return 0
+  [[ ! -e $agents/local.warmthwatchdog.plist ]] || had_guard=1
+  launchctl bootout "$domain/local.warmthwatchdog" 2>/dev/null || true
+  launchctl bootout "$domain/local.warmthmenu" 2>/dev/null || true
+  pkill -x WarmthMenu 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x WarmthMenu >/dev/null || break; sleep 0.5; done
+  for from in "$HOME/.nook-warmth-level=$HOME/.mac-throttle-level" "$HOME/.nook-warmth-limits=$HOME/.mac-throttle-limits" "$support/WarmthDial=$support/MacThrottleDial"; do
+    to=${from#*=} from=${from%%=*}
+    [[ ! -e $from || -e $to ]] || mv "$from" "$to"
+  done
+  # The look and the level times are kept under the program's name.
+  defaults read MacThrottleMenu >/dev/null 2>&1 || { defaults export WarmthMenu - 2>/dev/null | defaults import MacThrottleMenu - 2>/dev/null; } || true
+  "$dir/throttle-watchdog.sh" --now || true   # nothing may stay paused
+  rm -f "$agents/local.warmthmenu.plist" "$agents/local.warmthwatchdog.plist"
+  echo "Took over the settings from Warmth, the old name."
+}
+
 if [[ ${1:-} == --remove ]]; then
+  move_old
   launchctl bootout "$domain/$label" 2>/dev/null || true
-  "$dir/warmth-watchdog.sh" --now || true   # nothing may stay paused
+  "$dir/throttle-watchdog.sh" --now || true   # nothing may stay paused
   launchctl bootout "$domain/$guard" 2>/dev/null || true
   rm -f "$plist" "$guard_plist"
-  echo "Removed. WarmthMenu no longer starts at login."
+  echo "Removed. MacThrottleMenu no longer starts at login."
   exit 0
 elif [[ ${1:-} == --watchdog ]]; then
   mkdir -p "$HOME/Library/LaunchAgents"
@@ -29,7 +51,7 @@ elif [[ ${1:-} == --watchdog ]]; then
 <plist version="1.0">
 <dict>
   <key>Label</key><string>$guard</string>
-  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$dir/warmth-watchdog.sh</string></array>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$dir/throttle-watchdog.sh</string></array>
   <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>10</integer>
 </dict>
@@ -41,20 +63,21 @@ P
   echo "Watchdog loaded. Undo: ./install-login-item.sh --watchdog-off"
   exit 0
 elif [[ ${1:-} == --watchdog-off ]]; then
-  "$dir/warmth-watchdog.sh" --now || true   # nothing may stay paused
+  "$dir/throttle-watchdog.sh" --now || true   # nothing may stay paused
   launchctl bootout "$domain/$guard" 2>/dev/null || true
   rm -f "$guard_plist"
   echo "Watchdog removed. The app no longer pauses builds."
   exit 0
 elif [[ ${1:-} == --off ]]; then
   rm -f "$plist"
-  echo "Off. WarmthMenu keeps running, but does not start at the next login."
+  echo "Off. MacThrottleMenu keeps running, but does not start at the next login."
   exit 0
 elif [[ -n ${1:-} ]]; then
   echo "usage: install-login-item.sh [--remove|--off|--watchdog|--watchdog-off]" >&2; exit 2
 fi
 
-[[ -x "$dir/WarmthMenu" ]] || { echo "Build it first: swiftc -O WarmthMenu.swift -o WarmthMenu" >&2; exit 1; }
+[[ -x "$dir/MacThrottleMenu" ]] || { echo "Build it first: swiftc -O MacThrottleMenu.swift -o MacThrottleMenu" >&2; exit 1; }
+move_old
 
 mkdir -p "$HOME/Library/LaunchAgents"
 cat > "$plist" <<P
@@ -63,7 +86,7 @@ cat > "$plist" <<P
 <plist version="1.0">
 <dict>
   <key>Label</key><string>$label</string>
-  <key>ProgramArguments</key><array><string>$dir/WarmthMenu</string></array>
+  <key>ProgramArguments</key><array><string>$dir/MacThrottleMenu</string></array>
   <key>RunAtLoad</key><true/>
   <key>LimitLoadToSessionType</key><string>Aqua</string>
 </dict>
@@ -72,10 +95,11 @@ P
 plutil -lint "$plist" >/dev/null
 
 # Avoid two icons: if it already runs, launchd takes over at the next login.
-if pgrep -x WarmthMenu >/dev/null; then
-  echo "Installed. WarmthMenu is already running; it will start by itself at the next login."
+if pgrep -x MacThrottleMenu >/dev/null; then
+  echo "Installed. MacThrottleMenu is already running; it will start by itself at the next login."
 else
   launchctl bootout "$domain/$label" 2>/dev/null || true
   launchctl bootstrap "$domain" "$plist"
   echo "Installed and started."
 fi
+[[ -z $had_guard ]] || "$dir/install-login-item.sh" --watchdog   # it was loaded before the move

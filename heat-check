@@ -37,10 +37,12 @@ report() {
   xcode=closed;     pgrep -x Xcode     >/dev/null && xcode=open
   simulator=closed; pgrep -x Simulator >/dev/null && simulator=open
 
-  # Warmth level (set with the "warmth" tool or the menu bar dial), only when switched on.
+  # Level (set with the "throttle" tool or the menu bar dial), only when switched on.
   wl=""; wmax=""; wsim=""; wen=0
-  if [[ -f "$HOME/.nook-warmth-level" ]]; then
-    eval "$(grep -E '^(level|enabled|max_chip_c|max_simulators)=[0-9]+$' "$HOME/.nook-warmth-level" | sed 's/^/w_/')"
+  local levels="$HOME/.mac-throttle-level"
+  [[ -f $levels ]] || levels="$HOME/.nook-warmth-level"   # the old name, until the install script moves it
+  if [[ -f $levels ]]; then
+    eval "$(grep -E '^(level|enabled|max_chip_c|max_simulators)=[0-9]+$' "$levels" | sed 's/^/w_/')"
     wl=${w_level:-}; wen=${w_enabled:-0}; wmax=${w_max_chip_c:-}; wsim=${w_max_simulators:-}
   fi
 
@@ -56,10 +58,10 @@ report() {
   if [[ $wen == 1 && -n $wmax ]]; then
     hottest=$(echo "$chip" | awk '{print $2}' | tr -d '°C,')
     if [[ -n $hottest ]]; then
-      above "$hottest" "$((wmax + 5))" && hot+=("chip ${hottest}°C over warmth $wl limit ${wmax}°C")
-      above "$hottest" "$wmax" && warm+=("chip ${hottest}°C over warmth $wl limit ${wmax}°C")
+      above "$hottest" "$((wmax + 5))" && hot+=("chip ${hottest}°C over the level $wl limit ${wmax}°C")
+      above "$hottest" "$wmax" && warm+=("chip ${hottest}°C over the level $wl limit ${wmax}°C")
     fi
-    [[ -n $wsim ]] && (( sims > wsim )) && warm+=("$sims simulators, warmth $wl allows $wsim")
+    [[ -n $wsim ]] && (( sims > wsim )) && warm+=("$sims simulators, level $wl allows $wsim")
   fi
 
   if (( ${#hot[@]} )); then
@@ -75,7 +77,7 @@ report() {
   echo "Heat check  $(date '+%H:%M:%S')"
   echo "Temperature  chip ${chip:-unknown}${ssd:+ | SSD $ssd}${battery:+ | battery $battery}"
   echo "Thermal      $thermal"
-  [[ $wen == 1 ]] && echo "Warmth       warmth $wl, chip limit ${wmax}°C"
+  [[ $wen == 1 ]] && echo "Level        $wl, chip limit ${wmax}°C"
   echo "CPU load     $load on $cores cores = $per_core per core"
   echo "Memory       ${free:-unknown}% free, swap used ${swap_gb} GB"
   echo "Dev tools    $sims booted simulators, $builds xcodebuild, Xcode $xcode, Simulator $simulator"

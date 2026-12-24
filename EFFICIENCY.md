@@ -19,12 +19,12 @@ A run in which the pop-up was opened is left out: it peaks near 5% for a few sec
 
 1. **Sensors are read inside the app.** It started the `sensors` tool every 10 s. The scripts still use the tool.
 2. **The pace follows the need**: 10 s when the chip is at 60°C or more, a build runs, macOS reports heat or the pop-up is open. Otherwise 30 s, or 60 s on battery and in Low Power Mode. No readings while the screen sleeps. macOS reports a change of its thermal state at once.
-3. **No 10-second clock for modes and schedule.** One timer is set for the next moment that matters. macOS tells the app when the level file changes, so `warmth set` shows up at once.
+3. **No 10-second clock for modes and schedule.** One timer is set for the next moment that matters. macOS tells the app when the level file changes, so `throttle set` shows up at once.
 4. **Nothing is drawn when nothing changed.** The pill is redrawn only for a new value. The pop-up and the menu were refilled every 10 s while closed; now they are filled when they open.
 5. **The status file** is written when a value changes, and at least once a minute.
 6. One look at your own processes for simulators and builds, not two looks at every process. This stays on at every level: it is one cheap call, and the Claude server needs the numbers.
 7. Timers have room to move (10%), so macOS can group them. The work runs at utility priority, and the app no longer blocks App Nap.
-8. `warmth go` and `heat-check` count simulators with `pgrep`, not `simctl`.
+8. `throttle go` and `heat-check` count simulators with `pgrep`, not `simctl`.
 
 With the safety actions on (they are off by default) the app never rests, reads at least every 30 s, every 10 s near the limit, and writes the file each time, because the watchdog needs that. A pause of 90 seconds could last up to 10% longer; now it ends on time.
 

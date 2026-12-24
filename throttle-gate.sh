@@ -1,7 +1,7 @@
 #!/bin/bash
-# warmth-gate.sh: Claude Code hook (PreToolUse, Bash). Holds heavy jobs while the Mac is too warm.
-# It looks for xcodebuild, swift build, swift test, xcrun simctl boot and fastlane, then asks `warmth go build`.
-# Too many simulators holds only what boots a new one (`warmth go simulator`): simctl boot, and xcodebuild test
+# throttle-gate.sh: Claude Code hook (PreToolUse, Bash). Holds heavy jobs while the Mac is too warm.
+# It looks for xcodebuild, swift build, swift test, xcrun simctl boot and fastlane, then asks `throttle go build`.
+# Too many simulators holds only what boots a new one (`throttle go simulator`): simctl boot, and xcodebuild test
 # with a simulator in -destination that is not booted. When the gate cannot tell, the command counts as a build.
 # --start: a yes counts as the start of the job. In Forge the next one waits about a minute.
 # Exit 2 = blocked, with advice for Claude. Every error lets the command run: a broken gate must not stop work.
@@ -29,8 +29,8 @@ booted() { # "UDID name" of each booted simulator, without asking simctl (slow)
     echo "${d##*/} $(/usr/bin/plutil -extract name raw "$d/device.plist" 2>/dev/null)"
   done
 }
-note_boots() { # boot|test: the simulators this command names, for `warmth sims`: later the app may shut down only these. A variable or "booted" is not a name
-  local notes="$HOME/Library/Application Support/WarmthDial/claude-boots" now name
+note_boots() { # boot|test: the simulators this command names, for `throttle sims`: later the app may shut down only these. A variable or "booted" is not a name
+  local notes="$HOME/Library/Application Support/MacThrottleDial/claude-boots" now name
   now=$(date +%s)
   if [[ $1 == boot ]]; then
     tr ';&|' '\n' <<< "$command" | sed -nE "s/.*simctl[[:space:]]+boot[[:space:]]+(\"([^\"]+)\"|'([^']+)'|([^[:space:]'\")]+)).*/\\2\\3\\4/p"
@@ -55,16 +55,16 @@ test_boots() { # does an xcodebuild test name a simulator that is not booted?
   return 1
 }
 
-warmth=${WARMTH_BIN:-WARMTH_PATH}
-[[ -x $warmth ]] || warmth="$(cd "$(dirname "$0")" && pwd)/warmth"   # not installed as a copy: the one beside this file
-[[ -x $warmth ]] || exit 0
+throttle=${THROTTLE_BIN:-THROTTLE_PATH}
+[[ -x $throttle ]] || throttle="$(cd "$(dirname "$0")" && pwd)/throttle"   # not installed as a copy: the one beside this file
+[[ -x $throttle ]] || exit 0
 kind=build
 by=
 if grep -qE 'simctl[[:space:]]+boot([[:space:])]|$)' <<< "$hits"; then kind=simulator by=boot; elif test_boots 2>/dev/null; then kind=simulator by=test; fi
 # At most 8 s, then let it run. macOS has no `timeout`, perl's alarm does the same. A file, because a pipe would wait for a child that hangs.
-said=$(mktemp -t warmth-gate) || exit 0
+said=$(mktemp -t throttle-gate) || exit 0
 trap 'rm -f "$said"' EXIT
-/usr/bin/perl -e 'alarm 8; exec @ARGV' "$warmth" go "$kind" --start >"$said" 2>/dev/null
+/usr/bin/perl -e 'alarm 8; exec @ARGV' "$throttle" go "$kind" --start >"$said" 2>/dev/null
 if [[ $? != 1 ]]; then   # only a clear "hold" blocks
   [[ $kind != simulator ]] || (umask 077; note_boots "$by") 2>/dev/null
   exit 0
@@ -73,14 +73,14 @@ deny() { # the reason: tell the tool to hold, in the form it reads
   if /usr/bin/jq -e '.toolCall' <<< "$input" >/dev/null 2>&1; then /usr/bin/jq -cn --arg r "$1" '{decision:"deny",reason:$r}'; exit 0; fi
   echo "$1" >&2; exit 2
 }
-queue="run \`$warmth wait $kind\` in the background (run_in_background in Claude Code): it ends when there is room and wakes you, then run this command again"
+queue="run \`$throttle wait $kind\` in the background (run_in_background in Claude Code): it ends when there is room and wakes you, then run this command again"
 rule=$(head -1 "$said")
 name=Build; [[ $kind != simulator ]] || name=Simulator
 tell="When it is in the queue, tell the user in these words: \"$name in queue · ${rule:-Mac is busy}\""
 
 if [[ $rule == simulators* ]]; then
-  deny "Warmth: hold. $rule. Use a booted simulator, or shut down one you started yourself. Run a build as its own command. Only when you must have a new one: $queue. $tell. Do not go around this hold; if it lasts, tell the user."
+  deny "Mac Throttle: hold. $rule. Use a booted simulator, or shut down one you started yourself. Run a build as its own command. Only when you must have a new one: $queue. $tell. Do not go around this hold; if it lasts, tell the user."
 fi
 # Say why, so Claude knows if waiting helps. Without an answer the message is the same, only without numbers.
-why=$(/usr/bin/perl -e 'alarm 1; exec @ARGV' "$warmth" status --json 2>/dev/null | /usr/bin/jq -r '"chip \(.chip_temp_c) of \(.chip_limit_c) C, \(.simulators_booted) simulators (\(.max_simulators | if . >= 99 then "no fixed limit" else "limit \(.)" end)), \(.xcodebuild_running) builds (\(.max_builds | if . >= 99 then "no fixed limit" else "limit \(.)" end))"' 2>/dev/null)
-deny "Warmth: hold. ${rule:-No new heavy job now}${why:+ ($why)}. Do not poll. Queue it: $queue. $tell. Do light work until then. Do not go around this hold; if it lasts, tell the user."
+why=$(/usr/bin/perl -e 'alarm 1; exec @ARGV' "$throttle" status --json 2>/dev/null | /usr/bin/jq -r '"chip \(.chip_temp_c) of \(.chip_limit_c) C, \(.simulators_booted) simulators (\(.max_simulators | if . >= 99 then "no fixed limit" else "limit \(.)" end)), \(.xcodebuild_running) builds (\(.max_builds | if . >= 99 then "no fixed limit" else "limit \(.)" end))"' 2>/dev/null)
+deny "Mac Throttle: hold. ${rule:-No new heavy job now}${why:+ ($why)}. Do not poll. Queue it: $queue. $tell. Do light work until then. Do not go around this hold; if it lasts, tell the user."

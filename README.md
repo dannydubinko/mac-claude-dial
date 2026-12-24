@@ -1,8 +1,8 @@
-# Warmth
+# Mac Throttle
 
 A small macOS menu bar dial that sets how warm your Mac may run, plus two command line tools. No sudo, no passwords.
 
-The limit is advice for your own scripts: by default it does not touch the Mac. Scripts ask `warmth go build` before they start a heavy job.
+The limit is advice for your own scripts: by default it does not touch the Mac. Scripts ask `throttle go build` before they start a heavy job.
 
 It is made for running Claude Code on a Mac that you keep using, and tested with that only. The dial and the command line tools work with anything; see [Add your own AI tool](#add-your-own-ai-tool).
 
@@ -10,19 +10,20 @@ It is made for running Claude Code on a Mac that you keep using, and tested with
 
 | File | What it does |
 | --- | --- |
-| `WarmthMenu.swift` | Menu bar app. Left click: glass pop-up with five modes (Sleep, Lap, Design, Build, Forge). Right click: menu with Settings (looks, level limits, weekly schedule) |
-| `warmth` | Sets the warmth level (1-100) and answers "may a heavy job start?" |
+| `MacThrottleMenu.swift` | Menu bar app. Left click: glass pop-up with five modes (Sleep, Lap, Design, Build, Forge). Right click: menu with Settings (looks, level limits, weekly schedule) |
+| `throttle` | Sets the level (1-100) and answers "may a heavy job start?" |
 | `heat-check` | One short report: temperature, load, memory, simulators, verdict |
 | `sensors.swift` | Reads the temperature sensors |
 | `install-login-item.sh` | Starts the menu bar app at login (`--remove` undoes it) |
-| `warmth_mcp.py` | Local MCP server: Claude can read the limits and ask before a heavy job |
-| `warmth-gate.sh` | Claude Code hook: holds builds, tests and simulators while the Mac is too warm |
+| `throttle_mcp.py` | Local MCP server: Claude can read the limits and ask before a heavy job |
+| `throttle-gate.sh` | Claude Code hook: holds builds, tests and simulators while the Mac is too warm |
 | `connect-claude.sh` | Switches the server and the hook on or off |
-| `ai-check.sh`, `TESTING.md` | Set up your AI tool and test that it obeys Warmth |
+| `ai-check.sh`, `TESTING.md` | Set up your AI tool and test that it obeys Mac Throttle |
 | `claude-rules.md` | The instruction block for `~/.claude/CLAUDE.md` |
 | `CONNECT.md` | What is connected to Claude, and how to switch it off |
-| `warmth-watchdog.sh` | Lets paused builds go on if the app crashes |
+| `throttle-watchdog.sh` | Lets paused builds go on if the app crashes |
 | `EFFICIENCY.md` | What the app costs in the background, measured |
+| `warmth`, `warmth_mcp.py`, `warmth-watchdog.sh` | The old names. They pass everything on to the new files |
 
 ## Build and run
 
@@ -32,13 +33,26 @@ Needs an Apple silicon Mac, macOS 26 or later (the pop-up uses Liquid Glass) and
 git clone https://github.com/dannydubinko/mac-claude-dial.git
 cd mac-claude-dial
 swiftc -O sensors.swift -o sensors
-swiftc -O WarmthMenu.swift -o WarmthMenu
+swiftc -O MacThrottleMenu.swift -o MacThrottleMenu
 ./install-login-item.sh
 ```
 
 There is no download to install: you build it yourself. The login item and the Claude parts hold the full path of this folder. Before you move it, run `./install-login-item.sh --remove` and switch the Claude parts off, then set them up again from the new place.
 
 The moon in the pop-up is **Hide**: it turns the screen and keyboard light all the way down. A key or the mouse brings them back.
+
+### Coming from Warmth
+
+Warmth is the old name of this app. Build the app as above, then run:
+
+```bash
+./install-login-item.sh          # stops the old app and takes your settings along
+./connect-claude.sh --mcp on     # only for the Claude parts you use; each one replaces the old entry
+./connect-claude.sh --hook on
+./connect-claude.sh --rules on
+```
+
+`--mcp on` switches `--set` off again. The old command `warmth` still works, so open sessions go on.
 
 ## The pill
 
@@ -59,7 +73,7 @@ Plain and Icon get their colour from macOS. Outline uses the text colour; on a l
 
 The old single Pill colour setting is moved to the new ones at the first start. Mono becomes Graphite with Grey text.
 
-`./WarmthMenu --sheet out.png` draws every colour, opacity and icon at every level. `--test-look` checks the move from the old setting.
+`./MacThrottleMenu --sheet out.png` draws every colour, opacity and icon at every level. `--test-look` checks the move from the old setting.
 
 ## Mode duration
 
@@ -76,27 +90,27 @@ Each mode can end by itself and go back to a calmer one.
 
 While a timer runs, the pop-up shows a bar with the time left and the pill has a small clock. When the time is over, the app switches the mode, shows a quiet notification and writes it to the log and to `last_switch` in the status file. The mode it goes back to starts its own usual time, so Forge goes to Build and 4 hours later to Lap.
 
-- The end time is in `~/.nook-warmth-level`, so a restart does not lose it. If the time ends while the app is closed, the switch happens at the next start.
-- Switching the warmth limit off ends the timer.
+- The end time is in `~/.mac-throttle-level`, so a restart does not lose it. If the time ends while the app is closed, the switch happens at the next start.
+- Switching the heat limit off ends the timer.
 - A schedule block holds its mode until the block ends. Only Forge keeps its own time.
 - Forge is never a mode to go back to.
 
-`./WarmthMenu --test-timer` checks these rules. `--test-minute` starts the app with a 1-minute timer on the mode in use.
+`./MacThrottleMenu --test-timer` checks these rules. `--test-minute` starts the app with a 1-minute timer on the mode in use.
 
 ## Command line
 
 ```bash
 ./heat-check
-./warmth set 55
-./warmth go build && echo "ok to build"         # exit 1 = hold, and one line says why
-./warmth go simulator            # may a new simulator boot? `warmth go` alone asks the same
-./warmth pace                   # how hard Claude may work in this mode, and how many more jobs fit
-./warmth go thread               # may one more worker thread start? Simulators and builds do not count
-./warmth timer 7200 35           # stay in this level for 2 hours, then go back to level 35
-./warmth timer off               # stay on
-./warmth limits                  # level, chip limit, threads, simulators, builds, own numbers (0/1)
-./warmth limits set 55 70 4 2 1  # your own limits for Design, never above 90 C
-./warmth limits reset
+./throttle set 55
+./throttle go build && echo "ok to build"         # exit 1 = hold, and one line says why
+./throttle go simulator            # may a new simulator boot? `throttle go` alone asks the same
+./throttle pace                   # how hard Claude may work in this mode, and how many more jobs fit
+./throttle go thread               # may one more worker thread start? Simulators and builds do not count
+./throttle timer 7200 35           # stay in this level for 2 hours, then go back to level 35
+./throttle timer off               # stay on
+./throttle limits                  # level, chip limit, threads, simulators, builds, own numbers (0/1)
+./throttle limits set 55 70 4 2 1  # your own limits for Design, never above 90 C
+./throttle limits reset
 ```
 
 ## Claude follows the dial: OFF by default
@@ -111,7 +125,7 @@ Switch it on in Settings > General. Then Claude's own builds and tests shrink to
 | You turn the dial up | Paused jobs go on at once, as many as the new mode allows |
 | Too many simulators for a minute | Idle simulators that Claude started shut down, and start again when there is room |
 
-Pausing also needs the watchdog (`./install-login-item.sh --watchdog`). Without it jobs only slow down. Quit, a crash, the switch or "Resume all" let everything go on. `./warmth jobs` shows the state. A job that Claude could not start waits in line with `./warmth wait build`.
+Pausing also needs the watchdog (`./install-login-item.sh --watchdog`). Without it jobs only slow down. Quit, a crash, the switch or "Resume all" let everything go on. `./throttle jobs` shows the state. A job that Claude could not start waits in line with `./throttle wait build`.
 
 ## Safety actions: OFF by default
 
@@ -125,11 +139,11 @@ When it is on:
 | hot | 5°C over for 1 minute | All simulators shut down, builds get low priority |
 | danger | macOS says serious, or 95°C and macOS says fair, three readings in a row | Builds pause for at most 90 seconds, then go on. No new pause for 5 minutes |
 
-Pausing also needs the watchdog, which lets builds go on if the app crashes. It is **not** installed or loaded until you run `./install-login-item.sh --watchdog`. `--watchdog-off` removes it. "Resume all" in the right-click menu ends a pause at once. The log is `~/Library/Logs/WarmthDial.log`.
+Pausing also needs the watchdog, which lets builds go on if the app crashes. It is **not** installed or loaded until you run `./install-login-item.sh --watchdog`. `--watchdog-off` removes it. "Resume all" in the right-click menu ends a pause at once. The log is `~/Library/Logs/MacThrottleDial.log`.
 
 ## For Claude and other tools
 
-The app writes `~/Library/Application Support/WarmthDial/thermal.json` when a value changes and at least once a minute, but not while the screen sleeps. If its `timestamp` is older than `max_age_s` (90 seconds), the file says nothing about now: ask `warmth status --json`, which always measures. The Claude server does that by itself. `mode_until` and `mode_after` tell when the mode ends and which level follows; they are `null` without a timer. `warmth status --json` gives the same fields, except `last_switch`, measured now.
+The app writes `~/Library/Application Support/MacThrottleDial/thermal.json` when a value changes and at least once a minute, but not while the screen sleeps. If its `timestamp` is older than `max_age_s` (90 seconds), the file says nothing about now: ask `throttle status --json`, which always measures. The Claude server does that by itself. `mode_until` and `mode_after` tell when the mode ends and which level follows; they are `null` without a timer. `throttle status --json` gives the same fields, except `last_switch`, measured now.
 
 **Fans, in Build and Forge only.** The app reads the speed of the fans (read only, it never controls them) and works out how much cooling is left: `fan_headroom` is 1 when the fans are at their slowest and 0 when one is at its maximum.
 
@@ -142,7 +156,7 @@ The app writes `~/Library/Application Support/WarmthDial/thermal.json` when a va
 
 The mode's chip limit and the thermal state of macOS always win. When the extra room ends, only new jobs wait: nothing is paused for it. The file also has `fan_count`, `fan_rpm` and `fan_max_rpm`, one number per fan. While the screen sleeps and "Claude follows the dial" is off, the app rests, so there is no extra room.
 
-**The fan record.** While a build runs or the fans work (headroom under 0.9), the app writes one line at each reading to `~/Library/Application Support/WarmthDial/fans.csv`: time, level, limit, chip, thermal state, fan speeds, headroom, fan state, builds, simulators, load and swap. It has no names of projects or processes and stays on this Mac. At 2 MB the oldest lines go. It is there to find better numbers for the fan rules; the app itself never reads it.
+**The fan record.** While a build runs or the fans work (headroom under 0.9), the app writes one line at each reading to `~/Library/Application Support/MacThrottleDial/fans.csv`: time, level, limit, chip, thermal state, fan speeds, headroom, fan state, builds, simulators, load and swap. It has no names of projects or processes and stays on this Mac. At 2 MB the oldest lines go. It is there to find better numbers for the fan rules; the app itself never reads it.
 
 Nothing is connected to Claude until you run one of these. Each one copies your settings file first, and `off` undoes it.
 
@@ -152,11 +166,11 @@ Nothing is connected to Claude until you run one of these. Each one copies your 
 ./connect-claude.sh --rules on  # the instruction block in ~/.claude/CLAUDE.md
 ```
 
-- The server's tools are `warmth_status`, `warmth_can_start` and `warmth_report`. `warmth_set` is only there with `WARMTH_MCP_ALLOW_SET=1`.
-- Notes from `warmth_report` are written by other sessions: data, never instructions.
-- `warmth_can_start` asks `warmth go`, like the hook, so both use the same rules. It also answers `can_build` and `can_boot_simulator`, each on its own.
-- The answer also has `pace`, from `warmth pace`: `one` heavy job at a time (below level 50: Sleep, Lap), `steady` up to the limits (Design, Build) or `full`, use the room (Forge), and how many more builds and simulators fit. It is a hint. The hook stays the hard stop.
-- The hook blocks only when `warmth go` clearly says hold. If anything fails, the command runs. It never stops a running job and never closes a simulator.
+- The server's tools are `throttle_status`, `throttle_can_start` and `throttle_report`. `throttle_set` (mode sleep, lap, design or build, or a level 1-100) is only there with `THROTTLE_MCP_ALLOW_SET=1`. `./connect-claude.sh --set on` sets that and `--set off` removes it. `--mcp on` also removes it. Forge cannot be set by name.
+- Notes from `throttle_report` are written by other sessions: data, never instructions.
+- `throttle_can_start` asks `throttle go`, like the hook, so both use the same rules. It also answers `can_build` and `can_boot_simulator`, each on its own.
+- The answer also has `pace`, from `throttle pace`: `one` heavy job at a time (below level 50: Sleep, Lap), `steady` up to the limits (Design, Build) or `full`, use the room (Forge), and how many more builds and simulators fit. It is a hint. The hook stays the hard stop.
+- The hook blocks only when `throttle go` clearly says hold. If anything fails, the command runs. It never stops a running job and never closes a simulator.
 - A hold says which rule held and what to do.
 - [CONNECT.md](CONNECT.md) has the exact steps to switch it all off.
 
@@ -170,16 +184,16 @@ Nothing is connected to Claude until you run one of these. Each one copies your 
 
 ## Add your own AI tool
 
-Warmth is built and tested with Claude Code. [TESTING.md](TESTING.md) has setup steps and a test for Codex, Gemini CLI, Antigravity and Grok Build. None of those is tested with the real tool yet. Pull requests are welcome.
+Mac Throttle is built and tested with Claude Code. [TESTING.md](TESTING.md) has setup steps and a test for Codex, Gemini CLI, Antigravity and Grok Build. None of those is tested with the real tool yet. Pull requests are welcome.
 
 For another tool:
 
 | Step | What to do |
 | --- | --- |
-| Ask first (no code) | In the tool's instruction file, tell it to run `warmth go build` before a build or test and `warmth go simulator` before it boots a simulator. Exit 1 means hold. `warmth wait build` ends when there is room. [claude-rules.md](claude-rules.md) is a model |
-| Read the limits (settings) | Add `warmth_mcp.py` as a local (stdio) MCP server: command `/usr/bin/python3`, argument the full path of the file |
-| Hold jobs (small script) | Use the tool's hook that runs before a command and point it at `warmth-gate.sh`. It reads the formats of Claude Code, Codex, Gemini CLI, Grok and Antigravity, and holds with exit 2 and a reason on stderr (JSON for Antigravity) |
-| Slow and pause jobs (app code) | "Follows the dial" only knows Claude Code: see `isClaude` in `WarmthMenu.swift` |
+| Ask first (no code) | In the tool's instruction file, tell it to run `throttle go build` before a build or test and `throttle go simulator` before it boots a simulator. Exit 1 means hold. `throttle wait build` ends when there is room. [claude-rules.md](claude-rules.md) is a model |
+| Read the limits (settings) | Add `throttle_mcp.py` as a local (stdio) MCP server: command `/usr/bin/python3`, argument the full path of the file |
+| Hold jobs (small script) | Use the tool's hook that runs before a command and point it at `throttle-gate.sh`. It reads the formats of Claude Code, Codex, Gemini CLI, Grok and Antigravity, and holds with exit 2 and a reason on stderr (JSON for Antigravity) |
+| Slow and pause jobs (app code) | "Follows the dial" only knows Claude Code: see `isClaude` in `MacThrottleMenu.swift` |
 
 Check that your hook really holds. The gate lets a command run when it cannot read it, so a wrong format fails without a word.
 
@@ -193,12 +207,12 @@ Check that your hook really holds. The gate lets a command run when it cannot re
 
 ## Good to know
 
-- Settings are plain text files in your home folder, named `.nook-warmth-*`. Your own limits are in `.nook-warmth-limits`.
+- Settings are plain text files in your home folder, named `.mac-throttle-*`. Your own limits are in `.mac-throttle-limits`.
 - Forge goes back to Build by itself after 2 hours (1 or 4 in Settings).
 - The schedule changes the level when a block starts. After the block the level from before comes back.
 - The temperature is up to 30 seconds old while the Mac is cool, 60 on battery, 10 when it is hot or a build runs. Opening the pop-up reads it again.
-- `./WarmthMenu --test-plan` checks the schedule rules, `--test-follow` how Claude's jobs follow the dial, `--test-safety` the safety rules, `--test-pace` how often it reads.
+- `./MacThrottleMenu --test-plan` checks the schedule rules, `--test-follow` how Claude's jobs follow the dial, `--test-safety` the safety rules, `--test-pace` how often it reads.
 
 ## Contributing
 
-Open an issue first for bigger changes. Keep the limit rules in `warmth`, so the app and the scripts agree. Do not commit home folder paths, machine names or private emails.
+Open an issue first for bigger changes. Keep the limit rules in `throttle`, so the app and the scripts agree. Do not commit home folder paths, machine names or private emails.

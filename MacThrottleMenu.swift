@@ -1,13 +1,13 @@
-// Menu bar warmth dial (not part of Nook). Calls the `warmth` script so all rules stay in one place.
-// Build: swiftc -O WarmthMenu.swift -o WarmthMenu    Run: ./WarmthMenu &
+// Mac Throttle: the menu bar dial. It calls the `throttle` script so all rules stay in one place.
+// Build: swiftc -O MacThrottleMenu.swift -o MacThrottleMenu    Run: ./MacThrottleMenu &
 import Cocoa
 import IOKit.ps
 import SwiftUI
 
 let dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
 let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()   // the same place the scripts use
-let levelFile = home + "/.nook-warmth-level"
-let maxSinceFile = home + "/.nook-warmth-max-since"   // only older builds wrote it, see migrateTimer
+let levelFile = home + "/.mac-throttle-level"
+let maxSinceFile = home + "/.mac-throttle-max-since"   // only older builds wrote it, see migrateTimer
 
 struct Mode { let name: String; let value: Int; let tip: String }
 let modes: [Mode] = [
@@ -39,7 +39,7 @@ struct ModeTimer: Equatable {
         return m <= 1 ? "1 min left" : m < 60 ? "\(m) min left" : m % 60 == 0 ? "\(m / 60) h left" : "\(m / 60) h \(m % 60) min left"
     }
 }
-// Hover text: what the level is for, then its limits as the `warmth` script gives them.
+// Hover text: what the level is for, then its limits as the `throttle` script gives them.
 func tip(_ m: Mode, _ l: Limits?) -> String {
     var t = m.tip
     if duration(m.value) > 0 { t += " Goes back to \(modeName(goBack(m.value))) by itself after \(durationName(duration(m.value)))." }
@@ -47,7 +47,7 @@ func tip(_ m: Mode, _ l: Limits?) -> String {
     return t
 }
 
-// Panel colours: stops from cool to hot. The colour floats along the stops with the warmth number. The pill has its own colours below.
+// Panel colours: stops from cool to hot. The colour floats along the stops with the level. The pill has its own colours below.
 let themes: [(name: String, stops: [NSColor], flat: Bool)] = [   // flat: no blending, each level has the colour of its nearest stop, like the stripes of a flag
     ("Midnight", [0x1f3a8a, 0x4338ca, 0x8b3fd1, 0xd63fa6, 0xe8508a].map(hex), false),
     ("Prism", [0x4f8fe8, 0x3fb68b, 0xe6c43a, 0xee8a2b, 0xee6a55].map(hex), true),
@@ -139,7 +139,7 @@ func migrateLook(_ d: UserDefaults) {
 }
 func pillIcon() -> Int { max(0, min(iconStyles.count - 1, UserDefaults.standard.integer(forKey: "pillIcon"))) }
 
-// Icon styles, 14 pt high (Dots is 20 wide). Each one fills up evenly with the warmth number.
+// Icon styles, 14 pt high (Dots is 20 wide). Each one fills up evenly with the level.
 let iconStyles = ["Gauge", "Ring", "Bars", "Dots"]
 func icon(_ style: Int, _ level: Int, _ lit: NSColor, unlit: NSColor? = nil, size: CGFloat = 14) -> NSImage {
     NSImage(size: NSSize(width: style == 3 ? size * 20 / 14 : size, height: size), flipped: false) { _ in
@@ -198,13 +198,13 @@ func readValues() -> [String: Int] {
     }
     return v
 }
-// nil: nobody chose a time yet, for example after `warmth set` on the command line.
+// nil: nobody chose a time yet, for example after `throttle set` on the command line.
 func readTimer(_ v: [String: Int] = readValues()) -> ModeTimer? { return v["timer_until"].map { ModeTimer(from: v["timer_from"] ?? 0, until: $0, then: v["timer_then"] ?? 0) } }
 func readState(_ v: [String: Int] = readValues()) -> (level: Int, on: Bool, chipMax: Int, sims: Int, builds: Int, threads: Int) {
     return (v["level"] ?? 50, (v["enabled"] ?? 0) == 1, v["max_chip_c"] ?? 65, v["max_simulators"] ?? 2, v["max_builds"] ?? 1, v["max_threads"] ?? 3)
 }
 
-let noLimit = 99   // in Forge: no fixed number, as in the `warmth` script
+let noLimit = 99   // in Forge: no fixed number, as in the `throttle` script
 struct Limits: Equatable {
     var chip = 0, threads = 1, sims = 1, builds = 1
     func words() -> [String] {
@@ -221,10 +221,10 @@ struct Limits: Equatable {
 }
 struct Box: Equatable { let value, label: String }
 func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
-// The `warmth` script owns every limit. The app only asks it, and asks it to change one.
+// The `throttle` script owns every limit. The app only asks it, and asks it to change one.
 func readLimits() -> [Int: Limits] {
     var out: [Int: Limits] = [:]
-    for line in run("warmth", ["limits"]).split(separator: "\n") {
+    for line in run("throttle", ["limits"]).split(separator: "\n") {
         let n = line.split(separator: " ").compactMap { Int($0) }
         if n.count == 6 { out[n[0]] = Limits(chip: n[1], threads: n[2], sims: n[3], builds: n[4]) }
     }
@@ -232,10 +232,10 @@ func readLimits() -> [Int: Limits] {
 }
 
 // ---- Status file: what other tools may read. Written when a value changes and at least once a minute. ----
-// Older than max_age_s means unknown: the app is gone, or it rests because the screen sleeps. `warmth status --json` always measures now.
+// Older than max_age_s means unknown: the app is gone, or it rests because the screen sleeps. `throttle status --json` always measures now.
 let maxAge = 90
 let stamps = ISO8601DateFormatter()
-let supportDir = home + "/Library/Application Support/WarmthDial"
+let supportDir = home + "/Library/Application Support/MacThrottleDial"
 let statusFile = supportDir + "/thermal.json"
 // Private folder, private file, and never a half-written one: a new temp file, then a rename.
 @discardableResult func writePrivate(_ path: String, _ object: [String: Any]) -> Bool {
@@ -346,7 +346,7 @@ func readFans() -> Fans? {   // nil: no fans, or one value is missing or strange
     return f
 }
 
-// ---- What the fans change in the limits, without side effects. `WarmthMenu --test-fans` checks the rules. ----
+// ---- What the fans change in the limits, without side effects. `MacThrottleMenu --test-fans` checks the rules. ----
 // Build and Forge only. Much cooling left for a minute: one more build and thread. Almost none left while the chip gets warmer: no new jobs.
 // The mode's chip limit and the thermal state of macOS always win, and without fan data nothing changes.
 enum FanState: String { case room, normal, hold, unknown }
@@ -379,7 +379,7 @@ struct FanRules {
 }
 
 // ---- Fan record: one line at each reading while a build runs or the fans work, to find better numbers for FanRules later. Local only. ----
-// No names of projects or processes. Over 2 MB the oldest lines go. `WarmthMenu --test-record` checks it.
+// No names of projects or processes. Over 2 MB the oldest lines go. `MacThrottleMenu --test-record` checks it.
 struct FanRecord {
     static let head = "time,level,limit_c,chip_c,thermal,fan_rpm,headroom,fan_state,builds,simulators,load,swap_mb\n"
     var path = supportDir + "/fans.csv", most = 2_000_000
@@ -410,7 +410,7 @@ struct FanRecord {
 func loadNow() -> Double { var l = [0.0, 0, 0]; return getloadavg(&l, 3) > 0 ? l[0] : 0 }
 func swapNow() -> Int? { var u = xsw_usage(), n = MemoryLayout<xsw_usage>.size; return sysctlbyname("vm.swapusage", &u, &n, nil, 0) == 0 ? Int(u.xsu_used / 1_048_576) : nil }
 
-// ---- Safety rules, without side effects. `WarmthMenu --test-safety` checks them. ----
+// ---- Safety rules, without side effects. `MacThrottleMenu --test-safety` checks them. ----
 enum Stage: Int, Comparable {
     case ok, warm, hot, danger
     var word: String { ["ok", "warm", "hot", "danger"][rawValue] }
@@ -424,7 +424,7 @@ struct SafetyRules {
     }
     var last: Double?, lastAt = Date.distantPast
     var warm = Streak(), hot = Streak(), danger = Streak()
-    // limit is nil while the warmth limit is off: then only the danger stage counts.
+    // limit is nil while the heat limit is off: then only the danger stage counts.
     mutating func step(_ chip: Double?, _ thermal: String, limit: Int?, at: Date) -> Stage {
         let before = last, gap = at.timeIntervalSince(lastAt)
         guard let c = chip, (10...110).contains(c) else { last = nil; reset(); return .ok }
@@ -440,7 +440,7 @@ struct SafetyRules {
     mutating func reset() { warm = Streak(); hot = Streak(); danger = Streak() }
 }
 
-// ---- Follow the dial, without side effects. `WarmthMenu --test-follow` checks the rules. ----
+// ---- Follow the dial, without side effects. `MacThrottleMenu --test-follow` checks the rules. ----
 // Too warm or too many for the mode: first slow Claude's jobs, then pause one a minute, newest first. Never the last one: it is only slowed.
 // Room again: let one go on at a time, oldest first. After the dial goes up: at once, as many as the new mode allows.
 enum JobState: String { case normal, slow, paused }
@@ -449,7 +449,7 @@ struct FollowRules {
     var limit: Int?, cap = 0, lastAt = Date.distantPast, actedAt = Date.distantPast, relaxedAt = Date.distantPast
     var calm = 60.0   // how long it must be cool before work grows again. Doubles when that was too early, so it does not swing.
     // extra: the room that the fans give. It is not part of cap, because only a turn of the dial may start work at once.
-    // jobs: oldest first. others: builds that Claude did not start; they count, but nothing touches them. limit is nil while the warmth limit is off.
+    // jobs: oldest first. others: builds that Claude did not start; they count, but nothing touches them. limit is nil while the heat limit is off.
     mutating func step(_ jobs: [JobState], others: Int = 0, chip: Double?, serious: Bool = false, limit: Int?, cap: Int, extra: Int = 0, canPause: Bool = true, at: Date) -> [JobState] {
         guard let limit else { self = FollowRules(); return jobs.map { _ in .normal } }
         let raised = self.limit.map { limit > $0 || cap > self.cap } ?? false
@@ -488,7 +488,7 @@ struct FollowRules {
 let followFile = supportDir + "/follow.json", simsOffFile = supportDir + "/sims-off"
 // Claude Code itself, by its path: the app bundle inside Claude Desktop, or the command line version.
 func isClaude(_ p: Proc) -> Bool {
-    if fakeTemp != nil { return p.name == environment["WARMTH_TEST_CLAUDE"] }
+    if fakeTemp != nil { return p.name == environment["THROTTLE_TEST_CLAUDE"] }
     var b = [CChar](repeating: 0, count: 4096)
     guard proc_pidpath(p.pid, &b, UInt32(b.count)) > 0 else { return false }
     let path = String(cString: b)
@@ -498,7 +498,7 @@ func isClaude(_ p: Proc) -> Bool {
 func setSlow(_ p: Proc, _ slow: Bool) { _ = setpriority(PRIO_DARWIN_PROCESS, id_t(p.pid), slow ? PRIO_DARWIN_BG : 0) }
 
 let journalFile = supportDir + "/pause.json"
-let logFile = home + "/Library/Logs/WarmthDial.log"
+let logFile = home + "/Library/Logs/MacThrottleDial.log"
 func log(_ text: String) {
     let line = "\(stamps.string(from: Date())) \(text)\n"
     try? FileManager.default.createDirectory(atPath: home + "/Library/Logs", withIntermediateDirectories: true)
@@ -507,11 +507,11 @@ func log(_ text: String) {
     if fd >= 0 { _ = line.withCString { write(fd, $0, strlen($0)) }; close(fd) }
 }
 
-// Test mode: WARMTH_FAKE_TEMP=97 [WARMTH_FAKE_THERMAL=serious] WARMTH_TEST_NAMES=some-dummy. It needs its own HOME,
+// Test mode: THROTTLE_FAKE_TEMP=97 [THROTTLE_FAKE_THERMAL=serious] THROTTLE_TEST_NAMES=some-dummy. It needs its own HOME,
 // touches only processes with the test names, and only logs what it would do to simulators.
 let environment = ProcessInfo.processInfo.environment
-let fakeTemp = environment["WARMTH_FAKE_TEMP"].flatMap(Double.init)
-let heavyNames: Set<String> = fakeTemp == nil ? ["xcodebuild", "swift-frontend"] : Set((environment["WARMTH_TEST_NAMES"] ?? "").split(separator: ",").map(String.init))
+let fakeTemp = environment["THROTTLE_FAKE_TEMP"].flatMap(Double.init)
+let heavyNames: Set<String> = fakeTemp == nil ? ["xcodebuild", "swift-frontend"] : Set((environment["THROTTLE_TEST_NAMES"] ?? "").split(separator: ",").map(String.init))
 let jobNames: Set<String> = fakeTemp == nil ? ["xcodebuild", "swift-build", "swift-test"] : heavyNames
 
 // How long until the next reading. nil: rest. Fast only when somebody looks, a build runs or it gets hot.
@@ -523,14 +523,14 @@ func pace(chip: Double?, calm: Bool, builds: Int, limit: Int?, safety: Bool, pau
 }
 // Samples the Mac on its own queue, so a busy window never delays it.
 final class Engine {
-    let queue = DispatchQueue(label: "warmth.engine", qos: .utility, autoreleaseFrequency: .workItem)
+    let queue = DispatchQueue(label: "macthrottle.engine", qos: .utility, autoreleaseFrequency: .workItem)
     let lock = NSRecursiveLock()
     var closing = false
     var timer: DispatchSourceTimer?, signals: [DispatchSourceSignal] = [], awake: NSObjectProtocol?
     var publish: (Double?, String) -> Void = { _, _ in }
 
     func start() {
-        log("start"); resumeAll("Warmth started"); release("Warmth started")
+        log("start"); resumeAll("Mac Throttle started"); release("Mac Throttle started")
         for s in [SIGTERM, SIGINT] {
             signal(s) { _ in }   // a handler, not SIG_IGN: child tools must not inherit an ignored signal
             let source = DispatchSource.makeSignalSource(signal: s, queue: .global(qos: .userInteractive))
@@ -556,7 +556,7 @@ final class Engine {
         var wait = pace(chip: chip, calm: thermal == "nominal" && stage < .hot, builds: builds, limit: limit, safety: safety, paused: pausedUntil != nil || busy, watched: watched, asleep: asleep, saving: saving, follow: prefs.bool(forKey: "followDial"))
         // Without this macOS may slow the timer of an app that has no window. Only the safety actions and jobs that follow the dial need that.
         let alert = safety || busy
-        if alert, awake == nil { awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Warmth watches running jobs") }
+        if alert, awake == nil { awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Mac Throttle watches running jobs") }
         if !alert, let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
         if let until = pausedUntil, let w = wait { wait = min(w, max(0.1, until.timeIntervalSinceNow)) }   // a pause ends on time
         if let wait { timer?.schedule(deadline: .now() + wait, leeway: .milliseconds(Int(wait * (safety ? 50 : 100)))) } else { timer?.schedule(deadline: .distantFuture) }
@@ -564,12 +564,12 @@ final class Engine {
     func step() {
         if let until = pausedUntil, Date() >= until { resumeAll("90 seconds are over") }   // first, whatever happens below
         var (chip, thermal) = readSensors()
-        if let f = fakeTemp { chip = f; thermal = environment["WARMTH_FAKE_THERMAL"] ?? thermal }
+        if let f = fakeTemp { chip = f; thermal = environment["THROTTLE_FAKE_THERMAL"] ?? thermal }
         let s = readState(), now = Date()
         let next = rules.step(chip, thermal, limit: s.on ? s.chipMax : nil, at: now)
         if next != stage { log("stage \(next.word): chip \(chip.map { String(Int($0)) } ?? "?")C, limit \(s.chipMax)C, thermal \(thermal)") }
         stage = next
-        let f = fakeTemp == nil ? readFans() : environment["WARMTH_FAKE_FANS"].flatMap(Double.init).map { Fans(rpm: [$0], low: [2000], high: [8000]) }
+        let f = fakeTemp == nil ? readFans() : environment["THROTTLE_FAKE_FANS"].flatMap(Double.init).map { Fans(rpm: [$0], low: [2000], high: [8000]) }
         lock.lock()
         let was = fans.state, after = fans.step(f?.headroom, chip: chip, thermal: thermal, level: s.level, limit: s.on ? s.chipMax : nil, at: now); fan = f
         lock.unlock()
@@ -631,7 +631,7 @@ final class Engine {
     var rules = SafetyRules(), stage = Stage.ok
     var pausedUntil: Date?, quietUntil = Date.distantPast          // quiet: no new pause for 5 minutes after one
     var lastSims = [Stage: Date]()                                 // the same step at most every 5 minutes
-    let simQueue = DispatchQueue(label: "warmth.simulators")
+    let simQueue = DispatchQueue(label: "macthrottle.simulators")
     func act(_ now: Date, allowed: Int, _ why: String) {
         if stage == .danger { pause(now) }
         if stage >= .hot {
@@ -668,7 +668,7 @@ final class Engine {
     }
 
     // A paused build needs the watchdog: without it a crash of this app would leave the build frozen.
-    let watchdogPlist = home + "/Library/LaunchAgents/local.warmthwatchdog.plist"
+    let watchdogPlist = home + "/Library/LaunchAgents/local.macthrottlewatchdog.plist"
     // Freezes builds for at most 90 s. The journal is written before the first signal, so a crash can always be undone.
     func pause(_ now: Date) {
         lock.lock(); defer { lock.unlock() }
@@ -729,7 +729,7 @@ final class Engine {
             else if up.contains(where: isClaude) { next.append(Job(root: p)) }
         }
         next.sort { ($0.root.startS, $0.root.startUS) < ($1.root.startS, $1.root.startUS) }
-        // Sleep and Lap mean one heavy job, also with a higher limit of your own. The same rule as `warmth pace`.
+        // Sleep and Lap mean one heavy job, also with a higher limit of your own. The same rule as `throttle pace`.
         let cap = s.level < 50 ? 1 : s.builds
         // The extra build that the fans gave may end, but then a running job is not paused for it. It stays allowed until it is gone, or the dial moves.
         if fans.bonus > 0 { fanExtra = fans.bonus } else if tops.count <= cap || s.level != fanLevel || !s.on { fanExtra = 0 }
@@ -765,7 +765,7 @@ final class Engine {
         }
         followSimulators(now, allowed: s.on ? s.sims : 99, calm: !next.contains { $0.state != .normal } && (chip ?? 0) < Double(s.on ? s.chipMax : 999))
     }
-    // Keys in this order: the watchdog and the `warmth` script read them as text.
+    // Keys in this order: the watchdog and the `throttle` script read them as text.
     func saveFollow(_ held: [Proc]) -> Bool {
         guard jobs.contains(where: { $0.state != .normal }) else { unlink(followFile); return true }
         return writePrivate(followFile, ["schema": 1, "paused": jobs.filter { $0.state == .paused }.count, "slow": jobs.filter { $0.state == .slow }.count,
@@ -782,19 +782,19 @@ final class Engine {
     }
     // Simulators: the script knows which ones Claude started. More than the mode allows for a minute: shut down idle ones of Claude. Room again: start them again, one a minute.
     func followSimulators(_ now: Date, allowed: Int, calm: Bool) {
-        let booted = myProcesses(["launchd_sim"]).count, asked = fakeTemp == nil ? booted : Int(environment["WARMTH_TEST_SIMS"] ?? "0") ?? 0
+        let booted = myProcesses(["launchd_sim"]).count, asked = fakeTemp == nil ? booted : Int(environment["THROTTLE_TEST_SIMS"] ?? "0") ?? 0
         if asked <= allowed { simsOver = nil } else if simsOver == nil { simsOver = now }
         guard now.timeIntervalSince(simsAt) >= 60 else { return }
         let word: String
         if let t = simsOver, now.timeIntervalSince(t) >= 60 { word = "reduce" }
         else if asked < allowed, calm, access(simsOffFile, F_OK) == 0 { word = "restore" } else { return }
         simsAt = now
-        simQueue.async { let said = run("warmth", ["sims", word, String(allowed)]); if !said.isEmpty { log("follow: \(said.replacingOccurrences(of: "\n", with: "; "))") } }
+        simQueue.async { let said = run("throttle", ["sims", word, String(allowed)]); if !said.isEmpty { log("follow: \(said.replacingOccurrences(of: "\n", with: "; "))") } }
     }
 
     // Quit, log out or SIGTERM.
     func stop() {
-        lock.lock(); let first = !closing; closing = true; resumeAll("Warmth quits"); release("Warmth quits"); lock.unlock()
+        lock.lock(); let first = !closing; closing = true; resumeAll("Mac Throttle quits"); release("Mac Throttle quits"); lock.unlock()
         if first { log("quit"); writeStatus(nil, "unknown", last: true) }
     }
 }
@@ -928,14 +928,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func warmUp() {
         let steps: [() -> Void] = [
             { self.panel.contentView?.layoutSubtreeIfNeeded() },
-            { self.window("Warmth Settings", SettingsView(app: self)).contentViewController?.view.layoutSubtreeIfNeeded() },
+            { self.window("Mac Throttle Settings", SettingsView(app: self)).contentViewController?.view.layoutSubtreeIfNeeded() },
             { self.window("Level Limits", LimitsView(dial: self.dial, app: self)).contentViewController?.view.layoutSubtreeIfNeeded() },
             { self.window("Schedule", ScheduleView(app: self)).contentViewController?.view.layoutSubtreeIfNeeded() }]
         for (i, step) in steps.enumerated() { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5 + Double(i) * 0.5) { step() } }
     }
     var hadSafety = prefs.bool(forKey: "safetyActions"), hadFollow = prefs.bool(forKey: "followDial")
 
-    // ---- The level file changes when you pick a mode, here or with `warmth set`. macOS tells the app, so nothing has to look every few seconds. ----
+    // ---- The level file changes when you pick a mode, here or with `throttle set`. macOS tells the app, so nothing has to look every few seconds. ----
     var levelWatch: DispatchSourceFileSystemObject?, settle: DispatchWorkItem?
     func watchLevel() {
         levelWatch?.cancel(); levelWatch = nil
@@ -948,7 +948,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func levelChanged() {
         watchLevel(); rebuild()   // the script puts a new file in its place, so watch that one
-        // A moment later, so `warmth set` and a `warmth timer` right after it count as one change.
+        // A moment later, so `throttle set` and a `throttle timer` right after it count as one change.
         settle?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.tick(); self?.engine.kick() }
         settle = w; DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: w)
@@ -981,7 +981,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         chip = c.map { String(Int($0)) } ?? "?"; thermal = t; rebuild()
     }
 
-    // ---- Bar item: icon that grows with warmth, temperature, and the mode name if you want it ----
+    // ---- Bar item: icon that grows with the level, temperature, and the mode name if you want it ----
     var drawn: [AnyHashable] = []   // what the pill shows now
     let copy = BarCopy()
     func rebuildBar() {
@@ -1027,9 +1027,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         image.isTemplate = style >= 2
         copy.image = image; copy.dark = drawnDark   // the example in Settings is this same picture
-        if !s.on { b.image = nil; item.length = NSStatusItem.variableLength; b.title = "Warmth off"; return }
+        if !s.on { b.image = nil; item.length = NSStatusItem.variableLength; b.title = "Throttle off"; return }
         b.title = ""; b.image = image; b.imagePosition = .imageOnly; item.length = w
-        b.setAccessibilityLabel("Warmth \(name), chip \(chip) degrees\(fanPart.map { ", fans at \($0) percent" } ?? "")\(timed ? ", timer on" : "")")
+        b.setAccessibilityLabel("Mac Throttle \(name), chip \(chip) degrees\(fanPart.map { ", fans at \($0) percent" } ?? "")\(timed ? ", timer on" : "")")
     }
 
     // ---- Glass pop-up: left click. Right click has the menu, with Settings at the bottom. ----
@@ -1106,7 +1106,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // The pop-up and the menu cost nothing while they are closed: they are filled when they open.
     func rebuild() {
         rebuildBar()
-        if outside == nil, windows["Warmth Settings"]?.isVisible == true { updateDial() }   // for the main panel preview
+        if outside == nil, windows["Mac Throttle Settings"]?.isVisible == true { updateDial() }   // for the main panel preview
         if outside != nil { updateDial(); DispatchQueue.main.async { if self.outside != nil { self.placePanel() } } }   // open now. Asking the panel itself would create it.
         for w in windows.values where w.appearance != look { w.appearance = look }
         if menuOpen { rebuildMenu() }
@@ -1131,7 +1131,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func add(_ title: String, _ action: Selector?, _ key: String = "") -> NSMenuItem {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: key); i.target = self; menu.addItem(i); return i
         }
-        add("Warmth limit", #selector(toggle)).state = s.on ? .on : .off
+        add("Heat limit", #selector(toggle)).state = s.on ? .on : .off
         _ = add("Settings…", #selector(openSettings), ",")
         menu.addItem(.separator())
         for m in modes.reversed() {
@@ -1156,8 +1156,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // ---- Actions ----
-    // ---- Buttons answer at once: the screen changes first, the `warmth` script runs behind it on its own queue. ----
-    let commands = DispatchQueue(label: "warmth.commands", qos: .userInteractive)
+    // ---- Buttons answer at once: the screen changes first, the `throttle` script runs behind it on its own queue. ----
+    let commands = DispatchQueue(label: "macthrottle.commands", qos: .userInteractive)
     var pending = 0   // commands still running. Main thread only. While it is above 0 the screen shows what you asked for, not the file.
     // The pop-up grows or shrinks when the timer row comes or goes: fit it to the new content on the next turn, once SwiftUI has laid it out.
     func refit() { if outside != nil { DispatchQueue.main.async { if self.outside != nil { self.placePanel() } } } }
@@ -1168,7 +1168,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggle() {
         let want = !dial.on
         dial.on = want; rebuildBar(); refit()
-        behind({ _ = run("warmth", [want ? "on" : "off"]) }, then: { self.tick() })
+        behind({ _ = run("throttle", [want ? "on" : "off"]) }, then: { self.tick() })
     }
     @objc func resumeBuilds() { engine.resumeAll("Resume all in the menu"); engine.lock.lock(); engine.release("Resume all in the menu"); engine.freeUntil = Date().addingTimeInterval(300); engine.lock.unlock() }
     @objc func setIcon(_ m: NSMenuItem) { prefs.set(m.representedObject as? Int ?? 1, forKey: "pillIcon") }
@@ -1177,16 +1177,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func chooseNow(_ v: Int) {
         let secs = duration(v)
         dial.level = v; dial.on = true; dial.timed = secs > 0; dial.picked = secs; dial.done = 0; dial.after = modeName(goBack(v)); rebuildBar(); refit()
-        behind { _ = run("warmth", ["set", String(v)]); self.writeTimer(secs) }
+        behind { _ = run("throttle", ["set", String(v)]); self.writeTimer(secs) }
     }
     func stayNow(_ secs: Int) {
         dial.timed = secs > 0 && dial.on; dial.picked = secs; dial.done = 0; refit()
         behind { self.writeTimer(secs) }
     }
-    func writeTimer(_ seconds: Int) { _ = run("warmth", seconds > 0 ? ["timer", String(seconds), String(goBack(readState().level))] : ["timer", "off"]) }
+    func writeTimer(_ seconds: Int) { _ = run("throttle", seconds > 0 ? ["timer", String(seconds), String(goBack(readState().level))] : ["timer", "off"]) }
     // hold: the schedule holds the mode, so it ends the mode too. Only Forge keeps its own time.
     func choose(_ v: Int, hold: Bool = false) {
-        _ = run("warmth", ["set", String(v)])
+        _ = run("throttle", ["set", String(v)])
         stay(hold && v != 100 ? 0 : duration(v))
     }
     // How long the mode in use stays on, from now. 0 means it stays on.
@@ -1219,14 +1219,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func notify(_ text: String) {
         let n = Process(); n.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        n.arguments = ["-e", "display notification \"\(text)\" with title \"Warmth\""]; try? n.run()
+        n.arguments = ["-e", "display notification \"\(text)\" with title \"Mac Throttle\""]; try? n.run()
     }
     // Saves changed limits through the script, then reads back what it accepted.
     func saveLimits(_ new: [Int: Limits]) {
         let changed = new.filter { $0.value != dial.limits[$0.key] }
         dial.limits = new   // shown at once; the script may adjust it, and we read back what it accepted
         commands.async {
-            for (n, l) in changed { _ = run("warmth", ["limits", "set"] + [n, l.chip, l.threads, l.sims, l.builds].map(String.init)) }
+            for (n, l) in changed { _ = run("throttle", ["limits", "set"] + [n, l.chip, l.threads, l.sims, l.builds].map(String.init)) }
             let back = readLimits()
             DispatchQueue.main.async { self.dial.limits = back; self.rebuild() }
         }
@@ -1234,7 +1234,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func resetLimits() {
         for m in modes { prefs.removeObject(forKey: "duration\(m.value)"); prefs.removeObject(forKey: "goBack\(m.value)") }
         commands.async {
-            _ = run("warmth", ["limits", "reset"]); let back = readLimits()
+            _ = run("throttle", ["limits", "reset"]); let back = readLimits()
             DispatchQueue.main.async { self.dial.limits = back; self.rebuild() }
         }
     }
@@ -1279,7 +1279,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let w = window(title, view)
         w.appearance = look; NSApp.activate(); w.makeKeyAndOrderFront(nil)
     }
-    @objc func openSettings() { updateDial(); show("Warmth Settings", SettingsView(app: self)) }
+    @objc func openSettings() { updateDial(); show("Mac Throttle Settings", SettingsView(app: self)) }
     func openLimits() {
         show("Level Limits", LimitsView(dial: dial, app: self))
         commands.async { let l = readLimits(); DispatchQueue.main.async { if self.pending == 0, l != self.dial.limits { self.dial.limits = l } } }   // what the script says now, a moment later
@@ -1428,7 +1428,7 @@ struct SettingsView: View {
     @AppStorage("followDial") var followDial = false
     @State private var login = false
     @State private var tab = 0
-    static let loginFile = home + "/Library/LaunchAgents/local.warmthmenu.plist"
+    static let loginFile = home + "/Library/LaunchAgents/local.macthrottlemenu.plist"
     func choice(_ title: String, _ names: [String], _ value: Binding<Int>) -> some View {
         Picker(title, selection: value) { ForEach(names.indices, id: \.self) { Text(names[$0]).tag($0) } }.pickerStyle(.segmented)
     }
@@ -1648,7 +1648,7 @@ struct ScheduleView: View {
                     }
                 }.padding(8)
             }
-            Text("Click a block to change or delete it. A new block replaces what is under it. The schedule runs only while the warmth limit is on.").font(.caption).foregroundStyle(.secondary)
+            Text("Click a block to change or delete it. A new block replaces what is under it. The schedule runs only while the heat limit is on.").font(.caption).foregroundStyle(.secondary)
         }
         .padding(20).frame(width: 680).fixedSize(horizontal: false, vertical: true)
         .onAppear { week = app.week }
@@ -1700,7 +1700,7 @@ struct DialView: View {
     var name: String { dial.on ? modeName(dial.level) : "Off" }
     var over: Bool { dial.on && (dial.chip ?? 0) > dial.now.chip }
     var power: some View {
-        Toggle("Warmth limit", isOn: Binding(get: { dial.on }, set: { _ in if live { app.toggle() } })).toggleStyle(.switch).tint(.green).labelsHidden()
+        Toggle("Heat limit", isOn: Binding(get: { dial.on }, set: { _ in if live { app.toggle() } })).toggleStyle(.switch).tint(.green).labelsHidden()
     }
     // Hide: a small moon. Purple while it is pressed. It turns the screen and keyboard light all the way down.
     var moon: some View {
@@ -1793,7 +1793,7 @@ struct DialView: View {
                 stay
                 heatBar(6)
             } else {
-                HStack { Text("Warmth").font(.system(size: 16, weight: .bold, design: .rounded)); Spacer(); moon; power }
+                HStack { Text("Mac Throttle").font(.system(size: 16, weight: .bold, design: .rounded)); Spacer(); moon; power }
                 strip
                 stay
                 HStack(spacing: 5) {
@@ -1841,9 +1841,9 @@ app.setActivationPolicy(.accessory)
 let knownFlags: Set<String> = ["--test-look", "--test-plan", "--test-timer", "--test-safety", "--test-follow", "--test-fans", "--test-record", "--test-pace", "--test-dim", "--test-latency", "--test-minute",
                                "--sheet", "--tips", "--panel", "--pill", "--open", "--settings", "--limits", "--schedule"]
 if let wrong = CommandLine.arguments.dropFirst().first(where: { $0.hasPrefix("--") && !knownFlags.contains($0) }) { print("unknown option \(wrong)"); exit(2) }
-// Debug: `WarmthMenu --test-look` checks the move from the old pill setting and quits. It uses its own settings, not yours. It stands before the defaults, because those count for every suite.
+// Debug: `MacThrottleMenu --test-look` checks the move from the old pill setting and quits. It uses its own settings, not yours. It stands before the defaults, because those count for every suite.
 if CommandLine.arguments.contains("--test-look") {
-    let suite = "local.warmthmenu.testlook", d = UserDefaults(suiteName: suite)!
+    let suite = "local.macthrottlemenu.testlook", d = UserDefaults(suiteName: suite)!
     func moved(_ saved: [String: Int]) -> [Int?] {
         d.removePersistentDomain(forName: suite); for (k, v) in saved { d.set(v, forKey: k) }
         migrateLook(d); migrateLook(d)
@@ -1868,7 +1868,7 @@ if CommandLine.arguments.contains("--test-look") {
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
-// Debug: `WarmthMenu --test-dim` turns the screen and keyboard light down for 2 seconds, checks the levels, puts them back and quits.
+// Debug: `MacThrottleMenu --test-dim` turns the screen and keyboard light down for 2 seconds, checks the levels, puts them back and quits.
 if CommandLine.arguments.contains("--test-dim") {
     let d = Dimmer(), before = d.levels()
     var checks: [(String, Bool)] = [("can read a screen or a keyboard light", !before.screens.isEmpty || !before.keys.isEmpty)]
@@ -1889,7 +1889,7 @@ if CommandLine.arguments.contains("--test-dim") {
 }
 migrateLook(prefs)   // before the defaults, which would hide a missing choice
 prefs.register(defaults: defaultPrefs)
-// Debug: `WarmthMenu --sheet out.png` draws every pill colour, text colour, opacity and icon in every mode. No menu bar item, nothing changes.
+// Debug: `MacThrottleMenu --sheet out.png` draws every pill colour, text colour, opacity and icon in every mode. No menu bar item, nothing changes.
 func drawSheet(_ path: String) {
     let f = pillFill(), t = pillText(), o = pillOpacity(), s = pillIcon()
     var rows: [(name: String, fill: Int, text: Int, opacity: Int, icon: Int)] = pillFills.indices.map { (pillFills[$0], $0, t, o, s) }
@@ -1917,7 +1917,7 @@ func drawSheet(_ path: String) {
     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
 }
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--sheet" { drawSheet(CommandLine.arguments[2]); exit(0) }
-// Debug: `WarmthMenu --test-plan` checks the schedule rules and quits.
+// Debug: `MacThrottleMenu --test-plan` checks the schedule rules and quits.
 if CommandLine.arguments.contains("--test-plan") {
     var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
     func d(_ day: Int, _ h: Int, _ m: Int, _ s: Int = 0) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: day, hour: h, minute: m, second: s))! }
@@ -1944,7 +1944,7 @@ if CommandLine.arguments.contains("--test-plan") {
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
-// Debug: `WarmthMenu --test-timer` checks the mode timer rules and quits. It looks at the built-in times, not at yours.
+// Debug: `MacThrottleMenu --test-timer` checks the mode timer rules and quits. It looks at the built-in times, not at yours.
 if CommandLine.arguments.contains("--test-timer") {
     let t = ModeTimer(from: 1000, until: 1000 + 14400, then: 35), d = { (s: Int) in Date(timeIntervalSince1970: Double(1000 + s)) }
     let checks: [(String, Bool)] = [
@@ -1964,7 +1964,7 @@ if CommandLine.arguments.contains("--test-timer") {
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
-// Debug: `WarmthMenu --test-safety` checks the safety rules and quits.
+// Debug: `MacThrottleMenu --test-safety` checks the safety rules and quits.
 if CommandLine.arguments.contains("--test-safety") {
     // Feeds one reading every 10 s and returns the stage after each.
     func play(_ xs: [Double?], _ thermal: String = "nominal", limit: Int? = 68, every: Double = 10) -> [Stage] {
@@ -1992,7 +1992,7 @@ if CommandLine.arguments.contains("--test-safety") {
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
-// Debug: `WarmthMenu --test-follow` checks how Claude's jobs shrink and grow with the dial, and quits.
+// Debug: `MacThrottleMenu --test-follow` checks how Claude's jobs shrink and grow with the dial, and quits.
 if CommandLine.arguments.contains("--test-follow") {
     // Plays readings 10 s apart and returns the states as text after each, such as "nsp". One letter for each job, oldest first.
     struct Play {
@@ -2047,7 +2047,7 @@ if CommandLine.arguments.contains("--test-follow") {
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
-// Debug: `WarmthMenu --test-fans` checks what the fans change, reads the real fans once, and quits.
+// Debug: `MacThrottleMenu --test-fans` checks what the fans change, reads the real fans once, and quits.
 if CommandLine.arguments.contains("--test-fans") {
     struct Play {
         var r = FanRules(), t = Date(timeIntervalSince1970: 0), chip = 60.0
@@ -2095,7 +2095,7 @@ if CommandLine.arguments.contains("--test-fans") {
     print("Fans now:", first.map { "\($0.rpm.map { Int($0) }) RPM, \(Int(($0.headroom ?? 0) * 100))% cooling left" } ?? "no data", "(\((t1.uptimeNanoseconds - t0.uptimeNanoseconds) / 1000) µs, then \((t2.uptimeNanoseconds - t1.uptimeNanoseconds) / 1000) µs)")
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
-// Debug: `WarmthMenu --test-record` checks the fan record in a temporary file, and quits.
+// Debug: `MacThrottleMenu --test-record` checks the fan record in a temporary file, and quits.
 if CommandLine.arguments.contains("--test-record") {
     var checks: [(String, Bool)] = []
     func check(_ name: String, _ ok: Bool) { checks.append((name, ok)) }
@@ -2106,7 +2106,7 @@ if CommandLine.arguments.contains("--test-record") {
     let one = FanRecord.line(Date(timeIntervalSince1970: 0), level: 100, limit: 90, chip: 71, thermal: "nominal", fans: work, state: .room, builds: 2, sims: 3, load: 9.26, swap: 8000)
     check("what one line has", one == "1970-01-01T00:00:00Z,100,90,71,nominal,2300 4000,0.69,room,2,3,9.3,8000\n")
     check("a missing value stays empty, with the same number of columns", FanRecord.line(Date(), level: 5, limit: nil, chip: nil, thermal: "unknown", fans: rest, state: .unknown, builds: 1, sims: 0, load: 1, swap: nil).filter { $0 == "," }.count == FanRecord.head.filter { $0 == "," }.count)
-    let file = NSTemporaryDirectory() + "warmth-record-\(getpid()).csv", small = FanRecord(path: file, most: 5000)
+    let file = NSTemporaryDirectory() + "throttle-record-\(getpid()).csv", small = FanRecord(path: file, most: 5000)
     var biggest = 0
     for n in 0..<300 { small.add("\(n)," + one); biggest = max(biggest, (try? FileManager.default.attributesOfItem(atPath: file)[.size] as? Int) ?? 0) }
     let rows = lines(file), numbers = rows.dropFirst().compactMap { row in Int(String(row.prefix(while: { $0 != "," }))) }
@@ -2118,7 +2118,7 @@ if CommandLine.arguments.contains("--test-record") {
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
-// Debug: `WarmthMenu --test-pace` checks how often the app looks at the Mac and quits.
+// Debug: `MacThrottleMenu --test-pace` checks how often the app looks at the Mac and quits.
 if CommandLine.arguments.contains("--test-pace") {
     func p(_ chip: Double? = 45, calm: Bool = true, builds: Int = 0, limit: Int? = 68, safety: Bool = false, paused: Bool = false, watched: Bool = false, asleep: Bool = false, saving: Bool = false, follow: Bool = false) -> Double? {
         pace(chip: chip, calm: calm, builds: builds, limit: limit, safety: safety, paused: paused, watched: watched, asleep: asleep, saving: saving, follow: follow)
@@ -2135,21 +2135,21 @@ if CommandLine.arguments.contains("--test-pace") {
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }
 // A fake temperature must never reach the real status file or real builds.
-if fakeTemp != nil, home == getpwuid(getuid()).map({ String(cString: $0.pointee.pw_dir) }) { print("WARMTH_FAKE_TEMP needs its own HOME"); exit(2) }
+if fakeTemp != nil, home == getpwuid(getuid()).map({ String(cString: $0.pointee.pw_dir) }) { print("THROTTLE_FAKE_TEMP needs its own HOME"); exit(2) }
 let delegate = App()
-// Debug: `WarmthMenu --tips` prints the hover tips on the real menu items and quits.
+// Debug: `MacThrottleMenu --tips` prints the hover tips on the real menu items and quits.
 if CommandLine.arguments.contains("--tips") {
     delegate.dial.limits = readLimits(); delegate.rebuildMenu()
     for i in delegate.menu.items where i.toolTip != nil { print("\(i.title): \(i.toolTip!)") }
     exit(0)
 }
-// Debug: `HOME=/some/folder WarmthMenu --test-latency` presses every button handler and times how long the screen waits, then quits.
+// Debug: `HOME=/some/folder MacThrottleMenu --test-latency` presses every button handler and times how long the screen waits, then quits.
 // A button is instant when it gives the screen back inside one frame (16 ms); opening a window gets two, because macOS itself needs part of that. It changes the level file, so it only runs with its own HOME.
 if CommandLine.arguments.contains("--test-latency") {
     guard home != NSHomeDirectory() else { print("Set HOME to an empty folder first: this test changes the level file."); exit(2) }
     func ms(_ f: () -> Void) -> Double { let t = DispatchTime.now().uptimeNanoseconds; f(); return Double(DispatchTime.now().uptimeNanoseconds - t) / 1e6 }
     func settle() { let end = Date().addingTimeInterval(10); while delegate.pending > 0, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } }
-    _ = run("warmth", ["set", "50"]); delegate.dial.limits = readLimits(); delegate.updateDial()
+    _ = run("throttle", ["set", "50"]); delegate.dial.limits = readLimits(); delegate.updateDial()
     var rows: [(String, Double, Double)] = []   // button, old way (waits for the script), new way (answers at once)
     for m in modes {
         let old = ms { delegate.choose(m.value) }
@@ -2161,7 +2161,7 @@ if CommandLine.arguments.contains("--test-latency") {
         let new = ms { delegate.stayNow(d) }; settle()
         rows.append(("stay \(durationName(d))", old, new))
     }
-    let old = ms { _ = run("warmth", ["off"]); delegate.tick(); delegate.rebuild() }   // how the switch used to work
+    let old = ms { _ = run("throttle", ["off"]); delegate.tick(); delegate.rebuild() }   // how the switch used to work
     let new = ms { delegate.toggle() }; settle()
     rows.append(("power switch", old, new))
     // Opening things: one number each, the first time (the window is built) and the second.
@@ -2178,7 +2178,7 @@ if CommandLine.arguments.contains("--test-latency") {
     for r in rows { print(r.0.padding(toLength: 18, withPad: " ", startingAt: 0), String(format: "%7.1f ms %7.1f ms", r.1, r.2), r.2 < 16 ? "ok" : "SLOW") }
     exit(rows.allSatisfy { $0.2 < 16 } && opens.allSatisfy { max($0.1, $0.2) < 33 } ? 0 : 1)
 }
-// Debug: `WarmthMenu --panel out.png -panelLook 1` draws the level strip in dark mode and quits (glass cannot be drawn to a file).
+// Debug: `MacThrottleMenu --panel out.png -panelLook 1` draws the level strip in dark mode and quits (glass cannot be drawn to a file).
 if let i = CommandLine.arguments.firstIndex(of: "--panel"), i + 1 < CommandLine.arguments.count {
     delegate.dial.level = 55; delegate.dial.on = true; delegate.dial.chip = 61; delegate.dial.now = Limits(chip: 68, threads: 3, sims: 2, builds: 1)
     delegate.dial.sims = 1; delegate.dial.builds = 1
@@ -2190,10 +2190,10 @@ if let i = CommandLine.arguments.firstIndex(of: "--panel"), i + 1 < CommandLine.
     }
     exit(0)
 }
-// Debug: `WarmthMenu --pill out.png` draws your pill as it is now, with the clock mark if a timer runs, and quits.
+// Debug: `MacThrottleMenu --pill out.png` draws your pill as it is now, with the clock mark if a timer runs, and quits.
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--pill" {
     delegate.chip = readSensors().chip.map { String(Int($0)) } ?? "?"
-    delegate.engine.fan = ProcessInfo.processInfo.environment["WARMTH_FAKE_FANS"].flatMap(Double.init).map { Fans(rpm: [$0, $0 + 200], low: [2317, 2317], high: [7826, 7826]) } ?? readFans()
+    delegate.engine.fan = ProcessInfo.processInfo.environment["THROTTLE_FAKE_FANS"].flatMap(Double.init).map { Fans(rpm: [$0, $0 + 200], low: [2317, 2317], high: [7826, 7826]) } ?? readFans()
     delegate.rebuildBar()
     if let image = delegate.item.button?.image, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(image.size.width * 6), pixelsHigh: Int(image.size.height * 6), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
         rep.size = image.size; NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
@@ -2211,12 +2211,12 @@ if only >= 0 {
     var tries = 0
     while flock(only, LOCK_EX | LOCK_NB) != 0 {
         tries += 1
-        if tries > 50 { print("Warmth already runs"); exit(1) }
+        if tries > 50 { print("Mac Throttle already runs"); exit(1) }
         usleep(200_000)
     }
 }
 app.delegate = delegate
-// Debug: `WarmthMenu --open` shows the pop-up right away.
+// Debug: `MacThrottleMenu --open` shows the pop-up right away.
 if CommandLine.arguments.contains("--open") { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { delegate.openPanel() } }
 for (flag, open) in ["--settings": delegate.openSettings, "--limits": delegate.openLimits, "--schedule": delegate.openSchedule] where CommandLine.arguments.contains(flag) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { open() }

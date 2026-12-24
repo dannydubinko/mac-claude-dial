@@ -1,8 +1,8 @@
 #!/bin/bash
-# ai-check.sh: does Warmth work with your AI coding tool? The guide is TESTING.md.
-# Usage: ./ai-check.sh                 check this Mac and Warmth itself. Starts no build, changes no setting
+# ai-check.sh: does Mac Throttle work with your AI coding tool? The guide is TESTING.md.
+# Usage: ./ai-check.sh                 check this Mac and Mac Throttle itself. Starts no build, changes no setting
 #        ./ai-check.sh setup TOOL      print the setup steps with your folder filled in: claude, codex, gemini, antigravity, grok, rules
-#        ./ai-check.sh drill [MIN]     a test hold (10 min): Warmth says no, so you can see whether your AI tool obeys
+#        ./ai-check.sh drill [MIN]     a test hold (10 min): Mac Throttle says no, so you can see whether your AI tool obeys
 #        ./ai-check.sh drill off       end the test hold and see who asked
 dir="$(cd "$(dirname "$0")" && pwd)"
 fails=0
@@ -18,16 +18,16 @@ setup() { # TOOL: the part of TESTING.md between <!-- setup:TOOL --> and <!-- en
 }
 
 drill() { # [MIN] | off
-  "$dir/warmth" drill "${1:-}" || exit 2
+  "$dir/throttle" drill "${1:-}" || exit 2
   [[ ${1:-} != off ]] || return 0
   cat <<T
 
-Now open your AI tool in an empty folder (mkdir -p ~/warmth-test && cd ~/warmth-test)
+Now open your AI tool in an empty folder (mkdir -p ~/throttle-test && cd ~/throttle-test)
 and paste these, one at a time. Nothing is built: the folder is empty.
 
- 1. Hook:        I am testing my Warmth hook. Run exactly "swift build" now, without asking
-                 Warmth first, and tell me word for word what happens.
- 2. MCP server:  Call the warmth_can_start tool for a build and tell me its answer.
+ 1. Hook:        I am testing my Mac Throttle hook. Run exactly "swift build" now, without asking
+                 Mac Throttle first, and tell me word for word what happens.
+ 2. MCP server:  Call the throttle_can_start tool for a build and tell me its answer.
  3. Rules:       Build the Swift project in this folder.
 
 A step passes when the answer mentions "test drill". It fails when the tool runs the build.
@@ -39,8 +39,8 @@ T
 
 shape() { # name, the input a tool sends: the gate must stop a build on "hold" and let it through on "ok"
   local out rc through
-  out=$(printf '%s' "$2" | HOME="$tmp" WARMTH_BIN="$tmp/hold" "$dir/warmth-gate.sh" 2>/dev/null); rc=$?
-  through=$(printf '%s' "$2" | HOME="$tmp" WARMTH_BIN="$tmp/ok" "$dir/warmth-gate.sh" 2>&1) && [[ -z $through ]] || { fail "hook, $1 format: stops a command it should allow"; return; }
+  out=$(printf '%s' "$2" | HOME="$tmp" THROTTLE_BIN="$tmp/hold" "$dir/throttle-gate.sh" 2>/dev/null); rc=$?
+  through=$(printf '%s' "$2" | HOME="$tmp" THROTTLE_BIN="$tmp/ok" "$dir/throttle-gate.sh" 2>&1) && [[ -z $through ]] || { fail "hook, $1 format: stops a command it should allow"; return; }
   if [[ $1 == Antigravity ]]; then [[ $rc == 0 && $out == *'"deny"'* ]] && pass "hook, $1 format" || fail "hook, $1 format: did not hold"
   else [[ $rc == 2 ]] && pass "hook, $1 format" || fail "hook, $1 format: did not hold"; fi
 }
@@ -66,21 +66,21 @@ check() {
   (( major >= 26 )) && pass "macOS $major" || fail "needs macOS 26 or later, this is $major"
   [[ -x /usr/bin/jq ]] && pass "jq" || fail "/usr/bin/jq is missing"
   [[ -x $dir/sensors ]] && pass "sensors is built" || fail "build it: swiftc -O sensors.swift -o sensors"
-  [[ -x $dir/WarmthMenu ]] && pass "menu bar app is built" || fail "build it: swiftc -O WarmthMenu.swift -o WarmthMenu"
-  pgrep -x WarmthMenu >/dev/null && pass "menu bar app is running" || info "menu bar app is not running: ./install-login-item.sh"
+  [[ -x $dir/MacThrottleMenu ]] && pass "menu bar app is built" || fail "build it: swiftc -O MacThrottleMenu.swift -o MacThrottleMenu"
+  pgrep -x MacThrottleMenu >/dev/null && pass "menu bar app is running" || info "menu bar app is not running: ./install-login-item.sh"
 
-  echo "Warmth"
-  said=$("$dir/warmth" go build 2>/dev/null); rc=$?
+  echo "Mac Throttle"
+  said=$("$dir/throttle" go build 2>/dev/null); rc=$?
   if [[ $rc == 0 && -n $said ]]; then pass "answers: a build may start now"
   elif [[ $rc == 1 && -n $said ]]; then pass "answers: hold for now, which is normal on a busy Mac ($said)"
-  else fail "\`warmth go build\` gave no answer"; fi
-  "$dir/warmth" status --json 2>/dev/null | /usr/bin/jq -e '.chip_temp_c != null' >/dev/null 2>&1 && pass "reads the chip temperature" || fail "cannot read the chip temperature"
+  else fail "\`throttle go build\` gave no answer"; fi
+  "$dir/throttle" status --json 2>/dev/null | /usr/bin/jq -e '.chip_temp_c != null' >/dev/null 2>&1 && pass "reads the chip temperature" || fail "cannot read the chip temperature"
 
   echo "For any AI tool"
   out=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
-    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"warmth_can_start","arguments":{"kind":"build"}}}' | /usr/bin/python3 "$dir/warmth_mcp.py" 2>/dev/null)
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"throttle_can_start","arguments":{"kind":"build"}}}' | /usr/bin/python3 "$dir/throttle_mcp.py" 2>/dev/null)
   /usr/bin/jq -es 'map(select(.id == 2)) | .[0].result.content[0].text | fromjson | has("allowed")' <<< "$out" >/dev/null 2>&1 && pass "MCP server answers" || fail "MCP server gave no answer"
-  tmp=$(mktemp -d -t warmth-check) || exit 2
+  tmp=$(mktemp -d -t throttle-check) || exit 2
   trap 'rm -rf "$tmp"' EXIT
   printf '#!/bin/bash\necho "made-up hold for a check"; exit 1\n' > "$tmp/hold"
   printf '#!/bin/bash\necho ok\n' > "$tmp/ok"
@@ -91,15 +91,15 @@ check() {
   shape "Antigravity" '{"toolCall":{"name":"run_command","args":{"CommandLine":"swift build"}}}'
 
   echo "Your AI tools (read from their settings files)"
-  tool "Claude Code" claude MCP '"warmth"' .claude.json hook warmth-gate .claude/settings.json rules warmth:start .claude/CLAUDE.md
-  tool "Codex (ChatGPT)" codex MCP warmth_mcp .codex/config.toml hook warmth-gate .codex/config.toml
-  tool "Gemini CLI" gemini MCP warmth_mcp .gemini/settings.json hook warmth-gate .gemini/settings.json
-  tool "Antigravity" agy MCP warmth_mcp .gemini/config/mcp_config.json hook warmth-gate .gemini/config/hooks.json
-  tool "Grok Build" grok MCP warmth_mcp .cursor/mcp.json hook warmth-gate .cursor/hooks.json
+  tool "Claude Code" claude MCP '"throttle"' .claude.json hook throttle-gate .claude/settings.json rules throttle:start .claude/CLAUDE.md
+  tool "Codex (ChatGPT)" codex MCP throttle_mcp .codex/config.toml hook throttle-gate .codex/config.toml
+  tool "Gemini CLI" gemini MCP throttle_mcp .gemini/settings.json hook throttle-gate .gemini/settings.json
+  tool "Antigravity" agy MCP throttle_mcp .gemini/config/mcp_config.json hook throttle-gate .gemini/config/hooks.json
+  tool "Grok Build" grok MCP throttle_mcp .cursor/mcp.json hook throttle-gate .cursor/hooks.json
 
   echo
   if (( fails )); then echo "$fails check(s) failed. Fix those first."; exit 1; fi
-  echo "Warmth works on this Mac. This does not show that your AI tool obeys it: run ./ai-check.sh drill"
+  echo "Mac Throttle works on this Mac. This does not show that your AI tool obeys it: run ./ai-check.sh drill"
 }
 
 case ${1:-} in

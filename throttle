@@ -1,0 +1,390 @@
+#!/bin/bash
+# throttle: choose how warm the Mac may run (level 1-100). No sudo, no passwords.
+# Usage: throttle                show level, limits and the live chip temperature
+#        throttle set N          set level 1-100 and turn it on
+#        throttle status --json the same as JSON, like the app's thermal.json, but measured now
+#        throttle on | off       turn the limit on or off
+#        throttle timer SEC THEN stay in this level for SEC seconds, then go back to level THEN (the app does the switch)
+#        throttle timer off      stay in this level, no timer
+#        throttle table          show example points
+#        throttle go build       may a build or test start? exit 0 = yes, 1 = hold, and one line that says why
+#        throttle go simulator   may a new simulator boot? Too many simulators holds only this one, never a build
+#        throttle go KIND --start  the same, and a yes counts as the start of the job. Only the build gate asks this way.
+#                              Forge has no fixed number of jobs: there a build or simulator waits while another one started less than a minute ago
+#        throttle go thread      may one more worker thread start? Only heat, load and memory count, not simulators or builds
+#        throttle go             the strict question, the same as `go simulator`: may any heavy job start?
+#        throttle drill [MIN]    a test: `throttle go` says hold for MIN minutes (10, at most 30), to see that your AI tool obeys. It never loosens a limit
+#        throttle drill off      end the test and say who asked while it ran
+#        throttle pace           how hard Claude may work in this mode, and how many more jobs fit by number (--json: the same as JSON)
+#                              It counts only. `throttle go` still decides about each job
+#                              The fans count too: in Build much cooling left = 1 more build and thread, in Build and Forge almost none left while the chip gets warmer = hold
+#        throttle wait KIND      wait until `throttle go KIND` says yes, then end with exit 0. Claude runs it in the background, so its end wakes Claude.
+#                              First come, first served. After about 2 hours without room: exit 3
+#        throttle jobs           which jobs of Claude are slowed or paused now, and which simulators Claude started
+#        throttle sims reduce N | restore N    for the app: shut down idle simulators that Claude started until N are left, or start one of them again
+#        throttle limits         list the five power levels: level chipC threads simulators builds custom(0/1). 99 = no fixed limit, only in Forge
+#        throttle limits set N C T S B    your own limits for one level (chip 40-90 C)
+#        throttle limits reset [N]        back to the defaults, for one level or for all
+# Your own limits are saved in ~/.mac-throttle-limits. Without that file the defaults below count.
+# The level is saved in ~/.mac-throttle-level (plain text, other tools can read it).
+export LC_ALL=C
+dir="$(cd "$(dirname "$0")" && pwd)"
+# A Mac that had the app under its old name, Warmth, keeps those files until ./install-login-item.sh moves them.
+here() { [[ -e $1 || ! -e $2 ]] && echo "$1" || echo "$2"; }   # new path, old path
+file=$(here "$HOME/.mac-throttle-level" "$HOME/.nook-warmth-level")
+custom=$(here "$HOME/.mac-throttle-limits" "$HOME/.nook-warmth-limits")
+levels="5 35 55 75 100"
+support=$(here "$HOME/Library/Application Support/MacThrottleDial" "$HOME/Library/Application Support/WarmthDial")
+max_safe_c=90
+no_limit=99   # in Forge: no fixed number of threads, simulators and builds. Heat, fans, memory and load still hold new jobs
+
+# The level is 1-100. 100 = hottest safe level for productive work (chip 90 C, below throttling).
+# limit C = 40 + N/2. Allowed jobs step up every 25 points. Forge has no fixed number.
+calc() { # N -> "chipC threads simulators builds", your own numbers first
+  local n=$1 c t s b
+  if [[ -f $custom ]]; then
+    # Only well-formed lines count, and the chip limit never goes above the safe maximum.
+    read -r c t s b < <(awk -v n="$n" -v m="$max_safe_c" 'NF==5 && $1==n && $0 ~ /^[0-9 ]+$/ && $2>=40 && $3>0 && $4>0 && $5>0 {l=($2>m?m:$2)" "$3" "$4" "$5} END{print l}' "$custom")
+    [[ -n $c ]] && { echo "$c $t $s $b"; return; }
+  fi
+  c=$(( 40 + (n + 1) / 2 ))
+  if   (( n >= 100 )); then t=$no_limit; s=$no_limit; b=$no_limit
+  elif (( n >= 75 ));  then t=4; s=3; b=2
+  elif (( n >= 50 ));  then t=3; s=2; b=1
+  elif (( n >= 25 ));  then t=2; s=1; b=1
+  else t=1; s=1; b=1; fi
+  echo "$c $t $s $b"
+}
+table() { for n in $levels; do echo "$n $(calc $n)"; done; }
+
+# timer_until=0 means the level stays on. No timer lines at all: nobody chose yet, and the app starts the mode's own time.
+write_file() { # level enabled [keep]   keep: the timer goes on
+  local c t s b
+  read -r c t s b < <(calc "$1")
+  { cat <<F
+level=$1
+enabled=$2
+max_chip_c=$c
+max_threads=$t
+max_simulators=$s
+max_builds=$b
+note=Level 1-100. Limit is the hottest chip sensor in C. Thermal state serious or critical is always too hot.
+F
+    if [[ ${3:-} == keep && -n ${timer_until:-} ]]; then printf 'timer_from=%d\ntimer_until=%d\ntimer_then=%d\n' "${timer_from:-0}" "$timer_until" "${timer_then:-0}"; fi
+  } > "$file.$$" && mv "$file.$$" "$file"   # never a half-written file
+}
+
+[[ -f $file ]] || write_file 50 0
+# eval, not source <(...): macOS bash 3.2 reads nothing from a sourced <(...). Digits only, so it is safe.
+eval "$(grep -E '^(level|enabled|max_chip_c|max_threads|max_simulators|max_builds|timer_from|timer_until|timer_then)=[0-9]+$' "$file")"
+
+# The fans, from the app's status file: the app looks at them all the time, and only that shows if the chip gets warmer. The rules are in MacThrottleMenu.swift, FanRules.
+# The hold is for Build and Forge, the extra room only for a mode with a fixed number of builds. Over 75 s old, another mode, no app or a broken file: unknown, and then the fans change nothing.
+fan_count=null fan_rpm=null fan_max_rpm=null fan_headroom=null fan_state=unknown fan_bonus=0
+fans() { # [chipC]: adds the bonus to max_threads and max_builds. With a chip reading from now, the bonus ends less than 5 C under the limit
+  local f more
+  f=$(/usr/bin/jq -r --argjson now "$(date +%s)" --argjson level "$level" --argjson on "$enabled" '
+    ($now - (.timestamp | fromdateiso8601)) as $age
+    | select($age >= -5 and $age <= 75 and .level == $level and .enabled == ($on == 1) and (.fan_count | type) == "number"
+             and (.fan_state | IN("room", "normal", "hold")) and (.fan_headroom | type) == "number")
+    | [.fan_count, (.fan_rpm | tojson), (.fan_max_rpm | tojson), .fan_headroom, .fan_state, (if .fan_bonus == 1 and .fan_state == "room" then 1 else 0 end)] | map(tostring) | join(" ")' \
+    "$support/thermal.json" 2>/dev/null) && [[ -n $f ]] || return 0
+  read -r fan_count fan_rpm fan_max_rpm fan_headroom fan_state more <<< "$f"
+  [[ $enabled == 1 && ( $level == 75 || $level == 100 ) ]] || { fan_state=normal; return 0; }
+  if [[ $more == 1 ]] && (( max_builds < no_limit )) && [[ ${1:-0} != "?" ]] && awk -v a="${1:-0}" -v b="$max_chip_c" 'BEGIN{exit !(a<=b-5)}'; then
+    fan_bonus=1; max_threads=$(( max_threads + 1 )); max_builds=$(( max_builds + 1 ))
+  elif [[ $fan_state == room ]]; then fan_state=normal; fi
+}
+
+live() { # prints: chipC thermal
+  [[ -x "$dir/sensors" ]] || swiftc -O "$dir/sensors.swift" -o "$dir/sensors" >/dev/null 2>&1
+  "$dir/sensors" 2>/dev/null | awk '$1=="chip"{c=$2} $1=="thermal"{t=$2} END{print (c==""?"?":c), (t==""?"unknown":t)}'
+}
+
+mode_name() {
+  case $level in 5) echo Sleep ;; 35) echo Lap ;; 55) echo Design ;; 75) echo Build ;; 100) echo Forge ;; *) echo custom ;; esac
+}
+
+said_limit() { (( $1 >= no_limit )) && echo "any number of" || echo "$1"; }
+
+recent_start() { # [claim KIND]: prints why a new build or simulator must wait, or nothing. Only Forge: it has no fixed number, and heat and memory need time to show a new job
+  # A short build that ended does not hold the next one: after 10 s only a job that still runs counts, or a simulator, because it goes on.
+  local busy=0
+  [[ $level == 100 ]] || return 0
+  [[ -z $(pgrep -x 'xcodebuild|swift-build|swift-test') ]] || busy=1
+  (umask 077; mkdir -p "$support") 2>/dev/null
+  # One lock for look and write, so of two jobs that ask at the same moment only one is first.
+  /usr/bin/perl -MFcntl=:flock -e '
+    my ($file, $busy, $gap, $kind) = @ARGV; exit if !$gap;
+    if ($kind) { open(F, "+>>", $file) or exit; flock(F, LOCK_EX) } else { open(F, "<", $file) or exit; flock(F, LOCK_SH) }
+    seek(F, 0, 0); my ($at, $what) = split(" ", <F> // ""); my $age = time - ($at // 0);
+    if ($age >= 0 && $age < $gap && ($age < 10 || $busy || $what eq "simulator")) { print "a $what started $age s ago, next start in " . ($gap - $age) . " s"; exit }
+    if ($kind) { truncate(F, 0); print F time, " $kind\n" }' "$support/last-start" "$busy" "${THROTTLE_START_GAP:-60}" "${2:-}" 2>/dev/null
+}
+
+# ---- A yes is not a process yet. So each build that the gate lets through holds a place for a few seconds: several agents that ask at once cannot all get it.
+# Only for a mode with a fixed number of builds. Forge has recent_start. A line is "time pid", pid 0 = not seen running yet.
+starting_builds() { # MAX RUNNING: prints how many builds have a yes and do not run yet. With MAX (else "") it takes a place too, when one is free
+  local window=${THROTTLE_CLAIM_S:-10} pids ps=
+  [[ $window != 0 ]] || { echo 0; return; }
+  pids=$(pgrep -x xcodebuild | paste -sd, -)
+  [[ -z $pids ]] || ps=$(ps -o pid=,etime= -p "$pids" 2>/dev/null)
+  (umask 077; mkdir -p "$support") 2>/dev/null
+  # One lock for look and write, so of two that ask at the same moment the second sees the first.
+  /usr/bin/perl -MFcntl=:flock -e '
+    my ($file, $window, $max, $running, $ps) = @ARGV; my $now = time;
+    open(F, "+>>", $file) or exit; flock(F, LOCK_EX) or exit; seek(F, 0, 0);
+    my @claims = grep { $now - $_->[0] >= 0 && $now - $_->[0] < $window } map { /^(\d+) (\d+)$/ ? [$1, $2] : () } <F>;
+    my %taken = map { $_->[1] => 1 } @claims;
+    for (split /\n/, $ps) {   # a build that runs now takes over its place, once
+      my ($pid, $d, $h, $m, $s) = /^\s*(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)/ or next;
+      next if $taken{$pid};
+      my $began = $now - ((($d // 0) * 24 + ($h // 0)) * 60 + $m) * 60 - $s;
+      for (@claims) { if (!$_->[1] && $began >= $_->[0] - 1) { $_->[1] = $pid; $taken{$pid} = 1; last } }
+    }
+    my $waiting = grep { !$_->[1] } @claims;
+    print $waiting;
+    push @claims, [$now, 0] if $max && $running + $waiting < $max;
+    truncate(F, 0); print F "$_->[0] $_->[1]\n" for @claims;' "$support/claims" "$window" "$1" "$2" "$ps" 2>/dev/null
+}
+
+pace() { # [--json]: one = one heavy job at a time, steady = up to the limits when the work needs it, full = use the room
+  local pace=steady mode sims builds jobs boots advice soon
+  mode=$(mode_name); fans
+  sims=$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)
+  builds=$(pgrep -x xcodebuild | wc -l)
+  jobs=$(( max_builds - builds )); (( $(paused_jobs) == 0 )) || jobs=0   # paused ones go on first
+  (( max_builds >= no_limit )) || { soon=$(starting_builds "" "$builds"); jobs=$(( jobs - ${soon:-0} )); }
+  boots=$(( max_simulators - sims ))
+  if [[ $enabled != 1 ]]; then mode=off   # no mode is on: the saved numbers, and no push to fill them
+  elif (( level < 50 )); then pace=one
+  elif (( level >= 100 )); then pace=full; fi
+  if [[ $pace == one ]]; then
+    jobs=$(( builds > 0 ? 0 : 1 ))
+    if (( builds > 0 )); then boots=0; elif (( boots > 1 )); then boots=1; fi
+  fi
+  if [[ $pace == full ]] && (( max_builds >= no_limit && $(paused_jobs) == 0 )); then jobs=$no_limit; fi
+  (( max_simulators >= no_limit )) && [[ $pace != one ]] && boots=$no_limit
+  (( jobs > 0 )) || jobs=0
+  (( boots > 0 )) || boots=0
+  case $pace in
+    one)    advice="one heavy job at a time" ;;
+    steady) advice="side by side up to the limits, when the work needs it" ;;
+    full)   advice="use the room: run independent builds, tests and simulators side by side, about a minute between two starts" ;;
+  esac
+  if [[ ${1:-} == --json ]]; then
+    printf '{"mode":"%s","pace":"%s","advice":"%s","more_builds":%d,"more_simulators":%d,"max_threads":%d}\n' "$mode" "$pace" "$advice" "$jobs" "$boots" "$max_threads"
+  else
+    echo "$mode: $advice. By number, $(said_limit "$jobs") more builds and $(said_limit "$boots") more simulators fit, $(said_limit "$max_threads") threads in all. Ask \`throttle go\` before each."
+  fi
+}
+
+json() { # the fields of the app's status file, from live sensors
+  local chip thermal mode safety=ok on=false pid until=null after=null
+  read -r chip thermal < <(live)
+  mode=$(mode_name); fans "$chip"
+  [[ $enabled == 1 ]] && on=true
+  if [[ $on == true ]] && (( ${timer_until:-0} > 0 )); then until="\"$(date -u -r "$timer_until" +%Y-%m-%dT%H:%M:%SZ)\""; after=${timer_then:-0}; fi
+  # One reading, no waiting for three like the app does.
+  if [[ $chip == "?" ]]; then chip=null
+  elif [[ $on == true ]] && (( ${chip%.*} >= max_chip_c + 5 )); then safety=hot
+  elif [[ $on == true ]] && (( ${chip%.*} > max_chip_c )); then safety=warm; fi
+  [[ $thermal == serious || $thermal == critical ]] && safety=danger
+  [[ -s $support/pause.json ]] && safety=paused
+  pid=$(pgrep -x MacThrottleMenu | head -1)
+  printf '{"schema":1,"timestamp":"%s","max_age_s":90,"enabled":%s,"level":%d,"mode":"%s","chip_temp_c":%s,"chip_limit_c":%d,"thermal_state":"%s","max_threads":%d,"max_simulators":%d,"max_builds":%d,"simulators_booted":%d,"xcodebuild_running":%d,"safety":"%s","mode_until":%s,"mode_after":%s,"fan_count":%s,"fan_rpm":%s,"fan_max_rpm":%s,"fan_headroom":%s,"fan_state":"%s","fan_bonus":%d,"app_pid":%d}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$on" "$level" "$mode" "$chip" "$max_chip_c" "$thermal" "$max_threads" "$max_simulators" "$max_builds" \
+    "$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)" "$(pgrep -U "$(id -u)" -x xcodebuild | wc -l)" "$safety" "$until" "$after" \
+    "$fan_count" "$fan_rpm" "$fan_max_rpm" "$fan_headroom" "$fan_state" "$fan_bonus" "${pid:-0}"
+}
+
+paused_jobs() { # how many of Claude's jobs the app holds still. Without the app nothing counts as paused: the watchdog lets them go on
+  local n
+  n=$(sed -n 's/.*"paused":\([0-9]*\).*/\1/p' "$support/follow.json" 2>/dev/null | head -1)
+  [[ ${n:-0} -gt 0 ]] && pgrep -x MacThrottleMenu >/dev/null && echo "$n" || echo 0
+}
+
+wait_for() { # KIND: one ticket for each waiter, the oldest goes first, and the next one only a minute later, when the first job counts
+  local kind=$1 q="$support/queue" other pid said first told= name end=$(( SECONDS + ${THROTTLE_WAIT_MAX:-6600} ))
+  case $kind in build) name=Build ;; simulator) name=Simulator ;; *) name=Worker ;; esac
+  (umask 077; mkdir -p "$q")
+  ticket="$q/$kind.$(date +%s).$$"; : > "$ticket" || exit 2   # not local: the EXIT trap needs it
+  trap 'rm -f "$ticket"' EXIT; trap 'exit 4' TERM INT HUP
+  while :; do
+    first=1
+    for other in "$q/$kind".*; do
+      [[ $other == "$ticket" ]] && break
+      pid=${other##*.}
+      if ps -o command= -p "$pid" 2>/dev/null | grep -q 'throttle wait'; then first=0; break; fi
+      rm -f "$other"   # its waiter is gone
+    done
+    if (( first )) && (( $(date +%s) - $(cat "$q/last" 2>/dev/null || echo 0) >= ${THROTTLE_WAIT_GAP:-60} )) && said=$("$dir/throttle" go "$kind"); then
+      date +%s > "$q/last"; echo "$said. There is room now: start the $kind at once."; exit 0
+    fi
+    [[ -n $told ]] || { told=1; echo "$name in queue · ${said:-other jobs go first}"; }   # once: the numbers change all the time
+    (( SECONDS < end )) || { echo "No room yet for a $kind · ${said:-other jobs go first}. Run \`throttle wait $kind\` again and tell the user."; exit 3; }
+    sleep "${THROTTLE_WAIT_STEP:-20}"
+  done
+}
+
+# ---- Simulators that Claude started. The gate notes each one it lets through in claude-boots: "time UDID-or-name". Without a note a simulator is not Claude's. ----
+booted_sims() { # "start-time UDID name" of each booted simulator
+  local pid d began
+  pgrep -U "$(id -u)" -lf launchd_sim | sed -nE 's#^([0-9]+) launchd_sim (/.*)/data/var/run/.*#\1 \2#p' | while read -r pid d; do
+    began=$(date -j -f '%a %b %d %T %Y' "$(ps -o lstart= -p "$pid" | xargs)" +%s 2>/dev/null) || continue
+    echo "$began ${d##*/} $(/usr/bin/plutil -extract name raw "$d/device.plist" 2>/dev/null)"
+  done
+}
+claude_sims() { # the same lines, newest first, only those that started within 3 minutes after Claude asked for exactly this one
+  booted_sims | while read -r began id name; do
+    awk -v b="$began" -v i="$id" -v n="$name" '{t=$1; sub(/^[0-9]+ /,"")} t>=b-180 && t<=b+2 && (toupper($0)==toupper(i) || $0==n) {f=1} END{exit !f}' "$support/claude-boots" 2>/dev/null && echo "$began $id $name"
+  done | sort -rn
+}
+sims() { # reduce|restore N
+  local n=$2 have began id name off="$support/sims-off" t
+  have=$(booted_sims | wc -l)
+  if [[ $1 == reduce ]]; then
+    claude_sims | while read -r began id name; do
+      (( have > n )) || break
+      pgrep -lf xcodebuild | grep -qF -e "$id" -e "name=$name" && continue   # a test uses it
+      xcrun simctl shutdown "$id" 2>/dev/null || continue
+      echo "$(date +%s) $id $name" >> "$off"; have=$(( have - 1 )); echo "shut down simulator $name, Claude started it"
+    done
+  elif [[ -s $off ]] && (( have < n )); then
+    read -r t id name < "$off"
+    tail -n +2 "$off" > "$off.new" && mv "$off.new" "$off"; [[ -s $off ]] || rm -f "$off"
+    (( $(date +%s) - t < 86400 )) || return 0   # a day later nobody waits for it
+    booted_sims | grep -qF "$id" && return 0
+    echo "$(date +%s) $id" >> "$support/claude-boots"
+    xcrun simctl boot "$id" 2>/dev/null && echo "started simulator $name again"
+  fi
+  return 0
+}
+
+jobs_now() {
+  local f="$support/follow.json" list=
+  [[ -s $f ]] && list=$(/usr/bin/jq -r '.jobs[] | "\(.name) \(.job): \(if .state == "normal" then "full speed" elif .state == "slow" then "slowed" else "paused" end) since \(.since)"' "$f" 2>/dev/null)
+  echo "${list:-No job of Claude is slowed or paused.}"
+  list=$(claude_sims | cut -d' ' -f3- | paste -sd, -)
+  [[ -z $list ]] || echo "Simulators that Claude started: $list"
+  [[ ! -s $support/sims-off ]] || echo "Shut down for now: $(cut -d' ' -f3- "$support/sims-off" | paste -sd, -)"
+}
+
+# ---- The drill: a hold on purpose, so a user can see that an AI tool asks and obeys. It can only hold, never allow, and it ends by itself. ----
+drill_left() { # seconds left, 0 without a drill
+  local until=
+  read -r until 2>/dev/null < "$support/drill"
+  [[ $until =~ ^[0-9]{1,12}$ ]] && (( until > $(date +%s) )) && echo $(( until - $(date +%s) )) || echo 0
+}
+drill() { # [MINUTES] | off
+  local min=${1:-10} hook asked
+  if [[ $min == off ]]; then
+    hook=$(grep -c ' --start ' "$support/drill-log" 2>/dev/null); asked=$(grep -c ' ask ' "$support/drill-log" 2>/dev/null)
+    rm -f "$support/drill" "$support/drill-log"
+    echo "Test hold is off."
+    echo "Asked while it ran: by the hook ${hook:-0}, directly or by the MCP server ${asked:-0}."
+    return
+  fi
+  [[ $min =~ ^([1-9]|[12][0-9]|30)$ ]] || { echo "usage: throttle drill [1-30 minutes] | off" >&2; exit 2; }
+  (umask 077; mkdir -p "$support") || exit 2
+  rm -f "$support/drill-log"
+  echo $(( $(date +%s) + min * 60 )) > "$support/drill"
+  echo "Test hold is on for $min min: every session on this Mac is told to hold. End it: throttle drill off"
+}
+
+is_level() { [[ " $levels " == *" $1 "* ]]; }
+drop_custom() { # level: take its line out of the custom file
+  [[ -f $custom ]] || return 0
+  awk -v n="$1" '$1!=n' "$custom" > "$custom.new" && mv "$custom.new" "$custom"
+}
+limits() {
+  case ${1:-} in
+    "") for n in $levels; do
+          own=0; [[ "$(calc "$n")" == "$(custom=/dev/null/none calc "$n")" ]] || own=1
+          echo "$n $(calc "$n") $own"
+        done; return ;;
+    set) shift
+         [[ $# == 5 && "$*" =~ ^[0-9\ ]+$ ]] && is_level "$1" || { echo "usage: throttle limits set LEVEL CHIP THREADS SIMULATORS BUILDS (levels: $levels)" >&2; exit 2; }
+         (( 10#$2 >= 40 && 10#$2 <= max_safe_c )) || { echo "chip limit must be 40-$max_safe_c C" >&2; exit 2; }
+         for v in "$3" "$4" "$5"; do (( 10#$v >= 1 && 10#$v <= 16 )) || [[ $1 == 100 && $v == "$no_limit" ]] || { echo "threads, simulators and builds must be 1-16, or $no_limit in Forge for no fixed limit" >&2; exit 2; }; done
+         drop_custom "$1"; echo "$1 $((10#$2)) $((10#$3)) $((10#$4)) $((10#$5))" >> "$custom" ;;
+    reset) if [[ -z ${2:-} ]]; then rm -f "$custom"
+           elif is_level "$2"; then drop_custom "$2"
+           else echo "levels: $levels" >&2; exit 2; fi ;;
+    *) echo "usage: throttle limits [set LEVEL CHIP THREADS SIMULATORS BUILDS | reset [LEVEL]]" >&2; exit 2 ;;
+  esac
+  write_file "$level" "$enabled" keep   # the level in use may have new limits
+}
+
+case ${1:-} in
+  drill) drill "${2:-}" ;;
+  limits) shift; limits "$@" ;;
+  set) [[ ${2:-} =~ ^([1-9][0-9]?|100)$ ]] || { echo "the level must be 1-100" >&2; exit 2; }
+       write_file "$2" 1; echo "Level $2 is on." ;;
+  timer) [[ $enabled == 1 ]] || { echo "the heat limit is off" >&2; exit 2; }
+       if [[ ${2:-} == off ]]; then timer_from=0 timer_until=0 timer_then=0
+       elif [[ ${2:-} =~ ^[1-9][0-9]{0,5}$ && ${3:-} =~ ^([1-9][0-9]?|100)$ && $3 != "$level" ]]; then
+         timer_from=$(date +%s); timer_until=$(( timer_from + $2 )); timer_then=$3
+       else echo "usage: throttle timer SECONDS THEN_LEVEL | off" >&2; exit 2; fi
+       write_file "$level" 1 keep; echo "Timer saved." ;;
+  on)  write_file "$level" 1 keep; echo "Heat limit on (level $level)." ;;
+  off) write_file "$level" 0; echo "Heat limit off." ;;
+  table) printf "Level  Max chip  Threads  Simulators  Builds\n"
+         table | awk -v no="$no_limit" '{for(i=3;i<=5;i++) if($i>=no) $i="any"; printf "%-6s %-4s C    %-8s %-11s %s\n",$1,$2,$3,$4,$5}' ;;
+  go)  what=${2:-simulator} start=${3:-}
+       [[ $what == build || $what == simulator || $what == thread ]] && [[ -z $start || $start == --start ]] || { echo "usage: throttle go [build|simulator|thread] [--start]" >&2; exit 2; }
+       # Only the reason, in words for the user. `wait` and the gate put "Build in queue" before it: here nothing is in a queue yet.
+       hold() { [[ $chip == "?" ]] && echo "$1" || echo "$1 · chip $chip°C"; exit 1; }
+       if (( $(drill_left) > 0 )); then
+         echo "$(date +%s) ${start:-ask} $what" >> "$support/drill-log"
+         echo "test drill: a hold on purpose, $(drill_left) s left"; exit 1
+       fi
+       read -r chip thermal < <(live)
+       [[ $enabled == 1 ]] || { echo "ok: the heat limit is off"; exit 0; }
+       [[ $thermal == serious || $thermal == critical ]] && hold "macOS heat state $thermal"
+       [[ $chip != "?" ]] && awk -v a="$chip" -v b="$max_chip_c" 'BEGIN{exit !(a>=b)}' && { echo "chip $chip of $max_chip_c°C"; exit 1; }
+       fans "$chip"
+       [[ $fan_state == hold ]] && hold "fans near maximum"
+       sims=$(pgrep -U "$(id -u)" -x launchd_sim | wc -l)   # one per booted simulator, and much cheaper than asking simctl
+       builds=$(pgrep -x xcodebuild | wc -l | tr -d ' ')
+       paused=$(paused_jobs)
+       [[ $what != thread ]] && (( paused > 0 )) && hold "paused jobs $paused, they go first"
+       [[ $what != thread ]] && (( builds >= ${max_builds:-99} )) && hold "$builds of $max_builds builds run"
+       why=$("$dir/heat-check" | sed -n 's/^Verdict  *HOT - [^(]*//p')   # "(load 1.68/core with 5.1 GB swap)"; the line below makes it plain
+       [[ -z $why ]] || hold "$(sed -E 's/^\(|\)$//g; s/load [0-9.]+\/core with ([0-9.]+) GB swap/high load, \1 GB swap/; s/memory free ([0-9]+)%/memory \1% free/' <<< "$why")"
+       if [[ $what == thread ]]; then
+         (( max_threads >= no_limit )) && echo "ok: no fixed limit on threads" || echo "ok: use at most $max_threads threads in all"; exit 0
+       fi
+       why=$(recent_start); [[ -z $why ]] || hold "$why"
+       if (( ${max_builds:-99} < no_limit )); then   # builds that got a yes a moment ago count too
+         claim=; [[ $what == build && -n $start ]] && claim=$max_builds
+         soon=$(starting_builds "$claim" "$builds")
+         (( builds + ${soon:-0} >= max_builds )) && hold "$(( builds + soon )) of $max_builds builds run or start now"
+       fi
+       # Last, so this line is only shown when a build may start.
+       if (( sims >= ${max_simulators:-99} )); then
+         full="simulators $((sims)) of $max_simulators: do not boot new ones; builds are allowed"
+         [[ $what == simulator ]] && hold "simulators $((sims)) of $max_simulators"
+         if [[ -n $start ]]; then why=$(recent_start claim "$what"); [[ -z $why ]] || hold "$why"; fi
+         echo "ok: $full"; exit 0
+       fi
+       if [[ -n $start ]]; then why=$(recent_start claim "$what"); [[ -z $why ]] || hold "$why"; fi
+       echo "ok"; exit 0 ;;
+  wait) [[ ${2:-} == build || ${2:-} == simulator || ${2:-} == thread ]] || { echo "usage: throttle wait build|simulator|thread" >&2; exit 2; }
+       wait_for "$2" ;;
+  jobs) jobs_now ;;
+  sims) [[ ${2:-} =~ ^(reduce|restore)$ && ${3:-} =~ ^[0-9]{1,2}$ ]] || { echo "usage: throttle sims reduce|restore N" >&2; exit 2; }
+       sims "$2" "$3" ;;
+  pace) pace "${2:-}" ;;
+  ""|status) [[ ${2:-} == --json ]] && { json; exit 0; }
+       read -r chip thermal < <(live)
+       fans "$chip"
+       state=off; [[ $enabled == 1 ]] && state=on
+       echo "Level $level ($state): chip may reach ${max_chip_c}°C, $(said_limit "$max_threads") threads, $(said_limit "$max_simulators") simulators, $(said_limit "$max_builds") builds."
+       echo "Now: chip ${chip}°C, thermal $thermal."
+       case $fan_state in
+         unknown) ;;
+         *) echo "Fans: $(awk -v h="$fan_headroom" 'BEGIN{printf "%.0f", h*100}')% of their cooling is left.$( (( fan_bonus )) && echo " That gives 1 more build and thread, counted above.")$([[ $fan_state == hold ]] && echo " The chip gets warmer: no new jobs now.")" ;;
+       esac ;;
+  *) echo "usage: throttle [status [--json]|set N|timer SEC THEN|timer off|on|off|table|pace [--json]|limits|go [build|simulator|thread]|wait KIND|jobs|drill]" >&2; exit 2 ;;
+esac

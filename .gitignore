@@ -1,7 +1,8 @@
 # compiled binaries
 /sensors
+/MacThrottleMenu
 /WarmthMenu
-/WarmthMenu.new
+/MacThrottleMenu.new
 
 # local backups and screenshots
 backup-*/
