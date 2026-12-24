@@ -30,7 +30,7 @@ You need a Mac with Apple silicon, macOS 26 or later and Apple's command line to
 - **It stops the heat before it starts.** A Claude Code hook holds a new build, test or simulator while the Mac is at the limit of your mode, and the job waits in line.
 - **Five modes you pick by what you do**, from Sleep to Forge. Each sets a chip limit and how many jobs may run.
 - **It does not touch your Mac unless you say so.** Slowing and pausing Claude's jobs, and closing simulators, are switches that are off.
-- **Free and open (MIT). It uses no network:** nothing leaves your Mac.
+- **Free and open (MIT). The app uses no network:** nothing it reads leaves your Mac.
 
 It is tested with Claude Code only. The dial and the command line tools work with anything; see [Add your own AI tool](#add-your-own-ai-tool).
 
