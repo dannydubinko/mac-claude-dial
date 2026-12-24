@@ -45,6 +45,11 @@ rules() { # on|off: take the old block out of CLAUDE.md, and for "on" put the ne
   cat "$tmp" > "$file"; rm -f "$tmp"
 }
 ours='map(select(any(.hooks[]?; (.command // "") | test("(throttle|warmth)-gate[.]sh")) | not))'
+code_cli() { # is there a `claude` command? Many people use Claude Code inside the Claude app and have none
+  command -v claude >/dev/null 2>&1 && return 0
+  echo "There is no claude command here, so only Claude Desktop gets the server. The hook and the rules work without it."
+  return 1
+}
 drop_old_server() { # the entry under the old name, Warmth
   claude mcp remove --scope user warmth >/dev/null 2>&1 || true
   [[ ! -e $desktop ]] || ! grep -q '"warmth"' "$desktop" || merge "$desktop" 'del(.mcpServers.warmth)'
@@ -53,24 +58,30 @@ drop_old_server() { # the entry under the old name, Warmth
 case "${1:-} ${2:-}" in
   "--mcp on")
     drop_old_server
-    claude mcp remove --scope user throttle >/dev/null 2>&1 || true
-    claude mcp add --transport stdio --scope user throttle -- /usr/bin/python3 "$dir/throttle_mcp.py"
+    if code_cli; then
+      claude mcp remove --scope user throttle >/dev/null 2>&1 || true
+      claude mcp add --transport stdio --scope user throttle -- /usr/bin/python3 "$dir/throttle_mcp.py"
+    fi
     merge "$desktop" '.mcpServers.throttle = {command: "/usr/bin/python3", args: [$p]}' --arg p "$dir/throttle_mcp.py"
     echo "Mac Throttle server is on. Restart Claude Desktop to see it there." ;;
   "--set on")
     merge "$desktop" 'if .mcpServers.throttle then .mcpServers.throttle.env.THROTTLE_MCP_ALLOW_SET = "1" else error("run --mcp on first") end'
-    claude mcp remove --scope user throttle >/dev/null 2>&1 || true
-    claude mcp add --transport stdio --scope user throttle -e THROTTLE_MCP_ALLOW_SET=1 -- /usr/bin/python3 "$dir/throttle_mcp.py"
+    if code_cli; then
+      claude mcp remove --scope user throttle >/dev/null 2>&1 || true
+      claude mcp add --transport stdio --scope user throttle -e THROTTLE_MCP_ALLOW_SET=1 -- /usr/bin/python3 "$dir/throttle_mcp.py"
+    fi
     echo "Claude can now set the dial with throttle_set, when you ask. Restart Claude Desktop to see it there. --mcp on turns this off again." ;;
   "--set off")
     merge "$desktop" 'if .mcpServers.throttle.env then del(.mcpServers.throttle.env.THROTTLE_MCP_ALLOW_SET) else . end | if .mcpServers.throttle.env == {} then del(.mcpServers.throttle.env) else . end'
-    claude mcp remove --scope user throttle >/dev/null 2>&1 || true
-    claude mcp add --transport stdio --scope user throttle -- /usr/bin/python3 "$dir/throttle_mcp.py"
+    if code_cli; then
+      claude mcp remove --scope user throttle >/dev/null 2>&1 || true
+      claude mcp add --transport stdio --scope user throttle -- /usr/bin/python3 "$dir/throttle_mcp.py"
+    fi
     echo "Claude can no longer set the dial. Restart Claude Desktop." ;;
   "--mcp off")
     drop_old_server
-    claude mcp remove --scope user throttle || true
-    merge "$desktop" 'del(.mcpServers.throttle)'
+    claude mcp remove --scope user throttle 2>/dev/null || true
+    [[ ! -e $desktop ]] || merge "$desktop" 'del(.mcpServers.throttle)'
     echo "Mac Throttle server is off." ;;
   "--hook on")
     mkdir -p "$(dirname "$hook")"
