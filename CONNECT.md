@@ -19,7 +19,7 @@ It compares the answers of `throttle go`, the gate and the server, now and with 
 ## Switch it all off
 
 ```bash
-cd mac-claude-dial                # the folder you cloned
+cd mac-throttle                # the folder you cloned
 ./connect-claude.sh --mcp off     # server, in Claude Code and Claude Desktop
 ./connect-claude.sh --hook off    # build gate
 ./connect-claude.sh --rules off   # instructions

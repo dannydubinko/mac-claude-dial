@@ -14,7 +14,7 @@ setup() { # TOOL: the part of TESTING.md between <!-- setup:TOOL --> and <!-- en
   local text
   text=$(sed -n "/<!-- setup:$1 -->/,/<!-- end -->/p" "$dir/TESTING.md" 2>/dev/null | sed '1d;$d')
   [[ -n $1 && -n $text ]] || { echo "usage: ai-check.sh setup claude|codex|gemini|antigravity|grok|rules" >&2; exit 2; }
-  printf '%s\n' "${text//\/FULL\/PATH\/TO\/mac-claude-dial/$dir}"
+  printf '%s\n' "${text//\/FULL\/PATH\/TO\/mac-throttle/$dir}"
 }
 
 drill() { # [MIN] | off

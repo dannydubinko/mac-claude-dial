@@ -1,10 +1,38 @@
 # Mac Throttle
 
-A small macOS menu bar dial that sets how warm your Mac may run, plus two command line tools. No sudo, no passwords.
+**Your AI agent asks before it starts a heavy job.** A small menu bar dial for running Claude Code on a Mac you keep using: you pick how warm the Mac may run, and builds, tests and simulators wait while there is no room.
 
-The limit is advice for your own scripts: by default it does not touch the Mac. Scripts ask `throttle go build` before they start a heavy job.
+<img src="docs/pill.png" alt="The menu bar item: a ring, the mode Design and 58 degrees" width="220">
 
-It is made for running Claude Code on a Mac that you keep using, and tested with that only. The dial and the command line tools work with anything; see [Add your own AI tool](#add-your-own-ai-tool).
+<img src="docs/panel.png" alt="The pop-up: five modes from Sleep to Forge, how long to stay in one, and what it allows" width="340">
+
+## Install
+
+Open Terminal, paste this line and press Return:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dannydubinko/mac-throttle/main/install.sh | bash
+```
+
+It fetches the code into `~/mac-throttle`, builds the app, starts it, and asks if it should connect Claude Code. Then click the ring in your menu bar and pick a mode. Until you do, nothing is held back.
+
+You need a Mac with Apple silicon, macOS 26 or later and Apple's command line tools. If the tools are missing, the script opens Apple's installer for them; run the line again when that is done. No sudo, no passwords, no account.
+
+| To | Do this |
+| --- | --- |
+| Read the code first | `git clone https://github.com/dannydubinko/mac-throttle.git`, then `./mac-throttle/install.sh` |
+| Update | Run the install line again |
+| Connect Claude later | `~/mac-throttle/install.sh --claude` |
+| Remove it | `~/mac-throttle/install.sh --remove`, then delete what it names |
+
+## What makes it different
+
+- **It stops the heat before it starts.** A Claude Code hook holds a new build, test or simulator while the Mac is at the limit of your mode, and the job waits in line.
+- **Five modes you pick by what you do**, from Sleep to Forge. Each sets a chip limit and how many jobs may run.
+- **It does not touch your Mac unless you say so.** Slowing and pausing Claude's jobs, and closing simulators, are switches that are off.
+- **Free and open (MIT). It uses no network:** nothing leaves your Mac.
+
+It is tested with Claude Code only. The dial and the command line tools work with anything; see [Add your own AI tool](#add-your-own-ai-tool).
 
 ## What is here
 
@@ -14,6 +42,7 @@ It is made for running Claude Code on a Mac that you keep using, and tested with
 | `throttle` | Sets the level (1-100) and answers "may a heavy job start?" |
 | `heat-check` | One short report: temperature, load, memory, simulators, verdict |
 | `sensors.swift` | Reads the temperature sensors |
+| `install.sh` | Sets everything up in one go, updates it and takes it off |
 | `install-login-item.sh` | Starts the menu bar app at login (`--remove` undoes it) |
 | `throttle_mcp.py` | Local MCP server: Claude can read the limits and ask before a heavy job |
 | `throttle-gate.sh` | Claude Code hook: holds builds, tests and simulators while the Mac is too warm |
@@ -25,34 +54,21 @@ It is made for running Claude Code on a Mac that you keep using, and tested with
 | `EFFICIENCY.md` | What the app costs in the background, measured |
 | `warmth`, `warmth_mcp.py`, `warmth-watchdog.sh` | The old names. They pass everything on to the new files |
 
-## Build and run
+## Build by hand
 
-Needs an Apple silicon Mac, macOS 26 or later (the pop-up uses Liquid Glass) and the Xcode command line tools.
+`install.sh` does these steps for you:
 
 ```bash
-git clone https://github.com/dannydubinko/mac-claude-dial.git
-cd mac-claude-dial
 swiftc -O sensors.swift -o sensors
 swiftc -O MacThrottleMenu.swift -o MacThrottleMenu
 ./install-login-item.sh
 ```
 
-There is no download to install: you build it yourself. The login item and the Claude parts hold the full path of this folder. Before you move it, run `./install-login-item.sh --remove` and switch the Claude parts off, then set them up again from the new place.
+The login item and the Claude parts hold the full path of the folder. Before you move it, run `./install.sh --remove`, then install again from the new place.
 
 The moon in the pop-up is **Hide**: it turns the screen and keyboard light all the way down. A key or the mouse brings them back.
 
-### Coming from Warmth
-
-Warmth is the old name of this app. Build the app as above, then run:
-
-```bash
-./install-login-item.sh          # stops the old app and takes your settings along
-./connect-claude.sh --mcp on     # only for the Claude parts you use; each one replaces the old entry
-./connect-claude.sh --hook on
-./connect-claude.sh --rules on
-```
-
-`--mcp on` switches `--set` off again. The old command `warmth` still works, so open sessions go on.
+If you used it under its old name, Warmth: the install line takes your settings along and, with Claude connected, replaces the old entries. The command `warmth` still works.
 
 ## The pill
 
@@ -158,7 +174,7 @@ The mode's chip limit and the thermal state of macOS always win. When the extra 
 
 **The fan record.** While a build runs or the fans work (headroom under 0.9), the app writes one line at each reading to `~/Library/Application Support/MacThrottleDial/fans.csv`: time, level, limit, chip, thermal state, fan speeds, headroom, fan state, builds, simulators, load and swap. It has no names of projects or processes and stays on this Mac. At 2 MB the oldest lines go. It is there to find better numbers for the fan rules; the app itself never reads it.
 
-Nothing is connected to Claude until you run one of these. Each one copies your settings file first, and `off` undoes it.
+Nothing is connected to Claude until you say yes in `install.sh` or run one of these. Each one copies your settings file first, and `off` undoes it.
 
 ```bash
 ./connect-claude.sh --mcp on    # server for Claude Code and Claude Desktop
@@ -199,6 +215,9 @@ Check that your hook really holds. The gate lets a command run when it cannot re
 
 ## Known limits
 
+- Built and tried on one Mac only: an M4 Pro with macOS 27. Other chips and macOS 26 are not tested.
+- If no chip temperature can be read, the chip limit does not hold. The thermal state of macOS still does.
+- With `--set on`, Claude can set any level when you ask, and level 100 is Forge.
 - Temperatures, fan speeds and Hide use private Apple calls, so a macOS update may break them.
 - Fans near their maximum were tested with made-up readings only.
 - Hide was tested on the built-in screen and keyboard only.

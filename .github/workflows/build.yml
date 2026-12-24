@@ -1,0 +1,16 @@
+# Does it still build on macOS 26, and do the scripts parse? No test that needs a screen or a sensor.
+name: build
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scripts
+        run: for f in install.sh install-login-item.sh connect-claude.sh ai-check.sh throttle throttle-gate.sh throttle-watchdog.sh heat-check warmth warmth-watchdog.sh; do /bin/bash -n "$f"; done
+      - name: Build
+        run: |
+          swiftc -O -target arm64-apple-macos26.0 sensors.swift -o sensors
+          swiftc -O -target arm64-apple-macos26.0 MacThrottleMenu.swift -o MacThrottleMenu

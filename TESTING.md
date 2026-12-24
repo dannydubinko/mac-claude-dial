@@ -4,16 +4,18 @@ Mac Throttle can only hold back a tool that runs commands **on your Mac**: Claud
 
 **Only Claude Code has been used with Mac Throttle.** The other setups follow each maker's documentation but are not tested with the real tool. Please [tell us what you find](#send-your-result).
 
-## 1. Build Mac Throttle
+## 1. Install Mac Throttle
 
-You need an Apple silicon Mac, macOS 26 or later and the Xcode command line tools.
+One line in Terminal; [README.md](README.md#install) says what it does and what you need.
 
 ```bash
-git clone https://github.com/dannydubinko/mac-claude-dial.git
-cd mac-claude-dial
-swiftc -O sensors.swift -o sensors
-swiftc -O MacThrottleMenu.swift -o MacThrottleMenu
-./install-login-item.sh
+curl -fsSL https://raw.githubusercontent.com/dannydubinko/mac-throttle/main/install.sh | bash
+```
+
+Then go to the folder:
+
+```bash
+cd ~/mac-throttle
 ```
 
 ## 2. Check your Mac
@@ -42,9 +44,9 @@ There are three parts. Each one helps on its own:
 
 <!-- setup:claude -->
 ```bash
-"/FULL/PATH/TO/mac-claude-dial/connect-claude.sh" --mcp on
-"/FULL/PATH/TO/mac-claude-dial/connect-claude.sh" --hook on
-"/FULL/PATH/TO/mac-claude-dial/connect-claude.sh" --rules on
+"/FULL/PATH/TO/mac-throttle/connect-claude.sh" --mcp on
+"/FULL/PATH/TO/mac-throttle/connect-claude.sh" --hook on
+"/FULL/PATH/TO/mac-throttle/connect-claude.sh" --rules on
 ```
 
 Start a new session. Type `/mcp` to see `throttle`. [CONNECT.md](CONNECT.md) shows how to switch it off.
@@ -56,7 +58,7 @@ Start a new session. Type `/mcp` to see `throttle`. [CONNECT.md](CONNECT.md) sho
 MCP server:
 
 ```bash
-codex mcp add throttle -- /usr/bin/python3 "/FULL/PATH/TO/mac-claude-dial/throttle_mcp.py"
+codex mcp add throttle -- /usr/bin/python3 "/FULL/PATH/TO/mac-throttle/throttle_mcp.py"
 ```
 
 Hook, in `~/.codex/config.toml`:
@@ -66,7 +68,7 @@ Hook, in `~/.codex/config.toml`:
 matcher = "^Bash$"
 [[hooks.PreToolUse.hooks]]
 type = "command"
-command = '"/FULL/PATH/TO/mac-claude-dial/throttle-gate.sh"'
+command = '"/FULL/PATH/TO/mac-throttle/throttle-gate.sh"'
 timeout = 10
 ```
 
@@ -85,13 +87,13 @@ In `~/.gemini/settings.json`:
 ```json
 {
   "mcpServers": {
-    "throttle": { "command": "/usr/bin/python3", "args": ["/FULL/PATH/TO/mac-claude-dial/throttle_mcp.py"] }
+    "throttle": { "command": "/usr/bin/python3", "args": ["/FULL/PATH/TO/mac-throttle/throttle_mcp.py"] }
   },
   "hooks": {
     "BeforeTool": [
       {
         "matcher": "run_shell_command",
-        "hooks": [{ "type": "command", "name": "throttle", "command": "\"/FULL/PATH/TO/mac-claude-dial/throttle-gate.sh\"", "timeout": 10000 }]
+        "hooks": [{ "type": "command", "name": "throttle", "command": "\"/FULL/PATH/TO/mac-throttle/throttle-gate.sh\"", "timeout": 10000 }]
       }
     ]
   }
@@ -111,7 +113,7 @@ MCP server, in `~/.gemini/config/mcp_config.json`:
 ```json
 {
   "mcpServers": {
-    "throttle": { "command": "/usr/bin/python3", "args": ["/FULL/PATH/TO/mac-claude-dial/throttle_mcp.py"] }
+    "throttle": { "command": "/usr/bin/python3", "args": ["/FULL/PATH/TO/mac-throttle/throttle_mcp.py"] }
   }
 }
 ```
@@ -124,7 +126,7 @@ Hook, in `~/.gemini/config/hooks.json`:
     "PreToolUse": [
       {
         "matcher": "run_command",
-        "hooks": [{ "command": "\"/FULL/PATH/TO/mac-claude-dial/throttle-gate.sh\"", "timeout": 10 }]
+        "hooks": [{ "command": "\"/FULL/PATH/TO/mac-throttle/throttle-gate.sh\"", "timeout": 10 }]
       }
     ]
   }
@@ -146,7 +148,7 @@ MCP server, in `~/.cursor/mcp.json` (Grok uses this path):
 ```json
 {
   "mcpServers": {
-    "throttle": { "type": "stdio", "command": "/usr/bin/python3", "args": ["/FULL/PATH/TO/mac-claude-dial/throttle_mcp.py"] }
+    "throttle": { "type": "stdio", "command": "/usr/bin/python3", "args": ["/FULL/PATH/TO/mac-throttle/throttle_mcp.py"] }
   }
 }
 ```
@@ -157,7 +159,7 @@ Hook for the Agents Window, in `~/.cursor/hooks.json`:
 {
   "version": 1,
   "hooks": {
-    "beforeShellExecution": [{ "command": "\"/FULL/PATH/TO/mac-claude-dial/throttle-gate.sh\"", "timeout": 10 }]
+    "beforeShellExecution": [{ "command": "\"/FULL/PATH/TO/mac-throttle/throttle-gate.sh\"", "timeout": 10 }]
   }
 }
 ```
@@ -174,9 +176,9 @@ Put this in your tool's instruction file (`AGENTS.md` for Codex and Antigravity,
 
 ```markdown
 ## Mac Throttle: before heavy work on this Mac
-- Before a build or test, run `"/FULL/PATH/TO/mac-claude-dial/throttle" go build`. Before you boot a simulator, run `"/FULL/PATH/TO/mac-claude-dial/throttle" go simulator`.
+- Before a build or test, run `"/FULL/PATH/TO/mac-throttle/throttle" go build`. Before you boot a simulator, run `"/FULL/PATH/TO/mac-throttle/throttle" go simulator`.
 - Exit code 1 means hold. Do not start the job. Tell me the line it printed.
-- Then run `"/FULL/PATH/TO/mac-claude-dial/throttle" wait build` and start the job when it ends.
+- Then run `"/FULL/PATH/TO/mac-throttle/throttle" wait build` and start the job when it ends.
 - Never change the level or limits, and never go around a hold.
 ```
 <!-- end -->

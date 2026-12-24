@@ -1392,11 +1392,19 @@ struct BarStrip: View {
     }
 }
 
+// What @State does. Since the macOS 27 SDK that one is a macro, whose plug-in comes only with full Xcode. This builds with the command line tools too.
+@propertyWrapper struct Kept<Value>: DynamicProperty {
+    private var state: State<Value>
+    init(wrappedValue: Value) { state = State(initialValue: wrappedValue) }
+    var wrappedValue: Value { get { state.wrappedValue } nonmutating set { state.wrappedValue = newValue } }
+    var projectedValue: Binding<Value> { state.projectedValue }
+}
+
 // The example on the Main panel tab: the real panel at 62% of its size. Clicks and keys do nothing here.
 struct PanelPreview: View {
     @ObservedObject var copy: BarCopy
     let app: App
-    @State private var size = CGSize(width: 356, height: 352)
+    @Kept private var size = CGSize(width: 356, height: 352)
     let scale: CGFloat = 0.62
     var body: some View {
         DialView(dial: app.dial, app: app, live: false).fixedSize().onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
@@ -1426,8 +1434,8 @@ struct SettingsView: View {
     @AppStorage("forgeNotify") private var forgeNotify = true
     @AppStorage("safetyActions") private var safetyActions = false
     @AppStorage("followDial") var followDial = false
-    @State private var login = false
-    @State private var tab = 0
+    @Kept private var login = false
+    @Kept private var tab = 0
     static let loginFile = home + "/Library/LaunchAgents/local.macthrottlemenu.plist"
     func choice(_ title: String, _ names: [String], _ value: Binding<Int>) -> some View {
         Picker(title, selection: value) { ForEach(names.indices, id: \.self) { Text(names[$0]).tag($0) } }.pickerStyle(.segmented)
@@ -1503,9 +1511,9 @@ struct LimitsView: View {
     @ObservedObject var dial: Dial
     let app: App
     @AppStorage("theme") private var theme = 0
-    @State private var draft: [Int: Limits] = [:]
-    @State private var asking = false
-    @State private var saved = 0   // counts changes, so the time menus show the new choice
+    @Kept private var draft: [Int: Limits] = [:]
+    @Kept private var asking = false
+    @Kept private var saved = 0   // counts changes, so the time menus show the new choice
     func bind(_ n: Int) -> Binding<Limits> { Binding(get: { draft[n] ?? Limits(chip: 40) }, set: { draft[n] = $0 }) }
     @ViewBuilder func count(_ what: String, _ mode: String, _ v: Binding<Int>) -> some View {
         if v.wrappedValue >= noLimit { Text("No limit").foregroundStyle(.secondary).accessibilityLabel("\(mode), \(what), no fixed limit") }
@@ -1566,12 +1574,12 @@ struct LimitsView: View {
 struct ScheduleView: View {
     let app: App
     @AppStorage("theme") private var theme = 0
-    @State private var week = Week()
-    @State private var selected: UUID?
-    @State private var days: Set<Int> = [2, 3, 4, 5, 6]
-    @State private var start = 9 * 60
-    @State private var end = 17 * 60
-    @State private var level = 55
+    @Kept private var week = Week()
+    @Kept private var selected: UUID? = nil
+    @Kept private var days: Set<Int> = [2, 3, 4, 5, 6]
+    @Kept private var start = 9 * 60
+    @Kept private var end = 17 * 60
+    @Kept private var level = 55
     let order = [2, 3, 4, 5, 6, 7, 1]   // Monday to Sunday
     func time(_ m: Binding<Int>) -> Binding<Date> {
         Binding(get: { Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 1, hour: m.wrappedValue / 60 % 24, minute: m.wrappedValue % 60)) ?? Date() },
