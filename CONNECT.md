@@ -64,7 +64,7 @@ A backup also undoes everything else that changed in that file since then, so th
 | Design, Build | `steady` | Jobs side by side when the work needs it, up to the limits of the mode |
 | Forge | `full` | Uses the room: independent builds, tests and simulators side by side, with about a minute between two starts |
 
-Claude may ask you for Forge or a higher mode and say why. It never turns the dial itself. The pace is a hint from `throttle pace`; the gate does not check it. The gate stays the hard stop for the limits.
+Claude may ask you for Forge or a higher mode and say why. It does not turn the dial on its own. If you ran `--set on`, it can set a mode or level when you tell it to. The pace is a hint from `throttle pace`; the gate does not check it. The gate stays the hard stop for the limits.
 
 ## Good to know
 

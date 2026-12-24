@@ -60,7 +60,7 @@ case "${1:-} ${2:-}" in
   "--set on")
     merge "$desktop" 'if .mcpServers.throttle then .mcpServers.throttle.env.THROTTLE_MCP_ALLOW_SET = "1" else error("run --mcp on first") end'
     claude mcp remove --scope user throttle >/dev/null 2>&1 || true
-    claude mcp add --transport stdio --scope user -e THROTTLE_MCP_ALLOW_SET=1 throttle -- /usr/bin/python3 "$dir/throttle_mcp.py"
+    claude mcp add --transport stdio --scope user throttle -e THROTTLE_MCP_ALLOW_SET=1 -- /usr/bin/python3 "$dir/throttle_mcp.py"
     echo "Claude can now set the dial with throttle_set, when you ask. Restart Claude Desktop to see it there. --mcp on turns this off again." ;;
   "--set off")
     merge "$desktop" 'if .mcpServers.throttle.env then del(.mcpServers.throttle.env.THROTTLE_MCP_ALLOW_SET) else . end | if .mcpServers.throttle.env == {} then del(.mcpServers.throttle.env) else . end'

@@ -19,5 +19,5 @@
 - Stay within `max_threads`, `max_simulators` and `max_builds` from `throttle_status`. They count for the whole Mac, not for each session.
 - Shut down simulators you booted when you are done with them. Leave all others alone.
 - If a hold lasts over 30 minutes, tell the user why, with the numbers.
-- Never set the mode, the level, the limits or the timer yourself, also not after the user says yes in chat: the user turns the dial. Never touch Safety actions. Those are the user's.
+- Never turn the dial on your own, also not after the user says yes to a question of yours: then they turn it. Only when the user tells you to set a mode or level, and the `throttle_set` tool is there, set it with that tool. Never set it any other way, and never set the limits or the timer. Never touch Safety actions. Those are the user's.
 <!-- throttle:end -->
