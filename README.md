@@ -43,6 +43,7 @@ It is tested with Claude Code only. The dial and the command line tools work wit
 | `heat-check` | One short report: temperature, load, memory, simulators, verdict |
 | `sensors.swift` | Reads the temperature sensors |
 | `install.sh` | Sets everything up in one go, updates it and takes it off |
+| `make-app.sh`, `icon/` | Puts Mac Throttle, with its icon, in your Applications folder |
 | `install-login-item.sh` | Starts the menu bar app at login (`--remove` undoes it) |
 | `throttle_mcp.py` | Local MCP server: Claude can read the limits and ask before a heavy job |
 | `throttle-gate.sh` | Claude Code hook: holds builds, tests and simulators while the Mac is too warm |
