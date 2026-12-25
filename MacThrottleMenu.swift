@@ -4,7 +4,8 @@ import Cocoa
 import IOKit.ps
 import SwiftUI
 
-let dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
+// Where the scripts are. The app in Applications is a copy of the program, so make-app.sh writes the folder into it.
+let dir = Bundle.main.object(forInfoDictionaryKey: "ThrottleFolder") as? String ?? URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
 let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()   // the same place the scripts use
 let levelFile = home + "/.mac-throttle-level"
 let maxSinceFile = home + "/.mac-throttle-max-since"   // only older builds wrote it, see migrateTimer
@@ -139,10 +140,17 @@ func migrateLook(_ d: UserDefaults) {
 }
 func pillIcon() -> Int { max(0, min(iconStyles.count - 1, UserDefaults.standard.integer(forKey: "pillIcon"))) }
 
-// Icon styles, 14 pt high (Dots is 20 wide). Each one fills up evenly with the level.
-let iconStyles = ["Gauge", "Ring", "Bars", "Dots"]
+// Icon styles, 14 pt high (Dots is 20 wide, Lever 28). Each one fills up with the level: evenly, the lever by mode.
+let iconStyles = ["Gauge", "Ring", "Bars", "Dots", "Lever"]
+// Where the lever's handle stands, in notches: 0 is Sleep, 4 is Forge. A level between two modes stands between their notches.
+func leverPlace(_ level: Int) -> CGFloat {
+    let v = modes.map { CGFloat($0.value) }, l = CGFloat(level)
+    if l <= v[0] { return 0 }
+    for i in 1..<v.count where l <= v[i] { return CGFloat(i - 1) + (l - v[i - 1]) / (v[i] - v[i - 1]) }
+    return CGFloat(v.count - 1)
+}
 func icon(_ style: Int, _ level: Int, _ lit: NSColor, unlit: NSColor? = nil, size: CGFloat = 14) -> NSImage {
-    NSImage(size: NSSize(width: style == 3 ? size * 20 / 14 : size, height: size), flipped: false) { _ in
+    NSImage(size: NSSize(width: style == 4 ? size * 2 : style == 3 ? size * 20 / 14 : size, height: size), flipped: false) { _ in
         NSGraphicsContext.current?.cgContext.scaleBy(x: size / 14, y: size / 14)
         let n = max(1, min(100, level)), f = CGFloat(n) / 100
         let off = unlit ?? lit.withAlphaComponent(lit.alphaComponent * 0.3)
@@ -165,6 +173,16 @@ func icon(_ style: Int, _ level: Int, _ lit: NSColor, unlit: NSColor? = nil, siz
             }
         case 3: // Dots: five in a row
             for i in 0..<5 { (i < count(5) ? lit : off).setFill(); NSBezierPath(ovalIn: NSRect(x: CGFloat(i) * 4.25, y: 5.5, width: 3, height: 3)).fill() }
+        case 4: // Lever: a handle on a track, with a notch on both sides for each mode. The handle covers its own.
+            let place = leverPlace(n), at = 2.2 + 5.9 * place
+            func bar(_ r: NSRect, _ col: NSColor) { col.setFill(); NSBezierPath(roundedRect: r, xRadius: min(r.width, r.height) / 2, yRadius: min(r.width, r.height) / 2).fill() }
+            bar(NSRect(x: 0, y: 5.75, width: 28, height: 2.5), off); bar(NSRect(x: 0, y: 5.75, width: max(2.5, at), height: 2.5), lit)
+            for i in 0..<5 {
+                let x = 2.2 + 5.9 * CGFloat(i)
+                if abs(x - at) < 2.9 { continue }
+                for y in [0.8, 10.2] { bar(NSRect(x: x - 0.7, y: y, width: 1.4, height: 3), CGFloat(i) <= place ? lit : off) }
+            }
+            bar(NSRect(x: at - 2.2, y: 2, width: 4.4, height: 10), lit)
         default: // Ring: fills from the top. Flat ends, so the fill is exact.
             let c = NSPoint(x: 7, y: 7)
             sweep(c, 5.5, 2.5, 90, 360, .butt, off); sweep(c, 5.5, 2.5, 90, 360 * f, .butt, lit)
@@ -1057,6 +1075,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     var menuWanted = false   // a right click that did not show its menu yet
     func showMenu() { menuWanted = false; item.menu = menu; item.button?.performClick(nil); item.menu = nil }   // returns when the menu closes
+    // Opening Mac Throttle again, from Applications or Spotlight, shows the pop-up.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { openPanel() }
+        return false
+    }
     func openPanel() {
         if outside != nil { closePanel() }   // not when it is closed: that would end the new session
         engine.watch(true); updateDial()
@@ -1352,14 +1375,15 @@ struct Tile: View {
     @AppStorage("pillIcon") private var style = 1
     @AppStorage("tileInk") private var tileInk = 0   // 0 Auto (whichever reads better), 1 White, 2 Black
     @Environment(\.colorScheme) private var scheme
+    private var tall: CGFloat { style == 4 ? 0.38 : 0.54 }   // the lever is twice as wide as high
     var body: some View {
         if grey {
             // The picked grey tile is solid, so it still stands out without colour.
             let mark: NSColor = (scheme == .dark) == picked ? .black : .white
-            Image(nsImage: icon(style, level, mark, size: size * 0.54))
+            Image(nsImage: icon(style, level, mark, size: size * tall))
                 .frame(width: size, height: size).background(.primary.opacity(picked ? 0.9 : 0.14), in: .rect(cornerRadius: size * 0.3))
         } else {
-            Image(nsImage: icon(style, level, tileInk == 1 ? .white : tileInk == 2 ? NSColor(white: 0.08, alpha: 1) : ink(onAll: themeTile(theme, level)), size: size * 0.54))
+            Image(nsImage: icon(style, level, tileInk == 1 ? .white : tileInk == 2 ? NSColor(white: 0.08, alpha: 1) : ink(onAll: themeTile(theme, level)), size: size * tall))
                 .frame(width: size, height: size).background(gradient(theme, level), in: .rect(cornerRadius: size * 0.3))
         }
     }
@@ -1965,6 +1989,7 @@ if CommandLine.arguments.contains("--test-timer") {
         ("built-in times", modes.map { defaultDuration[$0.value] ?? 0 } == [0, 0, 0, 14400, 7200]),
         ("Forge goes back to Build, Build to Lap", defaultGoBack[100] == 75 && defaultGoBack[75] == 35),
         ("every mode goes back to one that exists", modes.allSatisfy { m in modes.contains { $0.value == defaultGoBack[m.value] } }),
+        ("lever stands on each mode's notch", modes.map { leverPlace($0.value) } == [0, 1, 2, 3, 4] && leverPlace(45) == 1.5 && leverPlace(1) == 0),
         ("limits in words", Limits(threads: 4, sims: 1, builds: 2).words() == ["4 threads", "1 simulator", "2 builds"] && Limits(threads: 99, sims: 99, builds: 99).words() == ["no fixed job limit"] && Limits(threads: 99, sims: 4, builds: 99).words() == ["any threads", "4 simulators", "any builds"]),
         ("boxes: in use of allowed", Limits(threads: 4, sims: 3, builds: 1).boxes(sims: 2, builds: 1).map { "\($0.value) \($0.label)" } == ["4 threads max", "2 of 3 simulators", "1 of 1 build"]),
         ("boxes without a limit", Limits(threads: 99, sims: 99, builds: 99).boxes(sims: 0, builds: 3).map { "\($0.value) \($0.label)" } == ["any threads max", "0 simulators, no limit", "3 builds, no limit"]),

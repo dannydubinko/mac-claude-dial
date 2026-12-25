@@ -41,6 +41,7 @@ if [[ ${1:-} == --remove ]]; then
   "$dir/throttle-watchdog.sh" --now || true   # nothing may stay paused
   launchctl bootout "$domain/$guard" 2>/dev/null || true
   rm -f "$plist" "$guard_plist"
+  "$dir/make-app.sh" --remove
   echo "Removed. MacThrottleMenu no longer starts at login."
   exit 0
 elif [[ ${1:-} == --watchdog ]]; then
@@ -78,6 +79,8 @@ fi
 
 [[ -x "$dir/MacThrottleMenu" ]] || { echo "Build it first: swiftc -O MacThrottleMenu.swift -o MacThrottleMenu" >&2; exit 1; }
 move_old
+"$dir/make-app.sh"
+program=$("$dir/make-app.sh" --path)
 
 mkdir -p "$HOME/Library/LaunchAgents"
 cat > "$plist" <<P
@@ -86,7 +89,7 @@ cat > "$plist" <<P
 <plist version="1.0">
 <dict>
   <key>Label</key><string>$label</string>
-  <key>ProgramArguments</key><array><string>$dir/MacThrottleMenu</string></array>
+  <key>ProgramArguments</key><array><string>$program</string></array>
   <key>RunAtLoad</key><true/>
   <key>LimitLoadToSessionType</key><string>Aqua</string>
 </dict>

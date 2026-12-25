@@ -14,7 +14,7 @@ Open Terminal, paste this line and press Return:
 curl -fsSL https://raw.githubusercontent.com/dannydubinko/mac-throttle/main/install.sh | bash
 ```
 
-It fetches the code into `~/mac-throttle`, builds the app, starts it, and asks if it should connect Claude Code. Then click the ring in your menu bar and pick a mode. Until you do, nothing is held back.
+It fetches the code into `~/mac-throttle`, builds the app, puts **Mac Throttle** in your Applications folder, starts it, and asks if it should connect Claude Code. Then click the ring in your menu bar and pick a mode. Until you do, nothing is held back.
 
 You need a Mac with Apple silicon, macOS 26 or later and Apple's command line tools. If the tools are missing, the script opens Apple's installer for them; run the line again when that is done. No sudo, no passwords, no account.
 
@@ -76,7 +76,7 @@ Settings has three tabs: Menu bar icon, Main panel (what opens when you click th
 
 | Setting | Choices |
 | --- | --- |
-| Icon | Ring (default), Gauge, Bars, Dots. The level tiles in the pop-up use the same icon |
+| Icon | Ring (default), Gauge, Bars, Dots, Lever. The level tiles in the pop-up use the same icon |
 | Pill colour | Graphite (default), Smoked, Deep dusk, Midnight, Ember, Plum: the background only, for the Full pill |
 | Text and icon colour | Grey (default), Soft white, Lilac, Warm, Follows level (the colour changes with the level) |
 | Pill opacity | 40, 60, 80, 100% (default): the background only, for the Full pill. The text stays at full strength |
