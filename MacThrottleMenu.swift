@@ -173,7 +173,7 @@ func icon(_ style: Int, _ level: Int, _ lit: NSColor, unlit: NSColor? = nil, siz
             }
         case 3: // Dots: five in a row
             for i in 0..<5 { (i < count(5) ? lit : off).setFill(); NSBezierPath(ovalIn: NSRect(x: CGFloat(i) * 4.25, y: 5.5, width: 3, height: 3)).fill() }
-        case 4: // Lever: a handle on a track, with a notch on both sides for each mode. The handle covers its own.
+        case 4: // Lever: a handle on a track, with a notch on both sides for each mode. The handle covers its own, but the last one sticks out past it.
             let place = leverPlace(n), at = 2.2 + 5.9 * place
             func bar(_ r: NSRect, _ col: NSColor) { col.setFill(); NSBezierPath(roundedRect: r, xRadius: min(r.width, r.height) / 2, yRadius: min(r.width, r.height) / 2).fill() }
             bar(NSRect(x: 0, y: 5.75, width: 28, height: 2.5), off); bar(NSRect(x: 0, y: 5.75, width: max(2.5, at), height: 2.5), lit)
@@ -182,6 +182,7 @@ func icon(_ style: Int, _ level: Int, _ lit: NSColor, unlit: NSColor? = nil, siz
                 if abs(x - at) < 2.9 { continue }
                 for y in [0.8, 10.2] { bar(NSRect(x: x - 0.7, y: y, width: 1.4, height: 3), CGFloat(i) <= place ? lit : off) }
             }
+            if place == 4 { for y: CGFloat in [0, 10] { bar(NSRect(x: at - 0.7, y: y, width: 1.4, height: 4), lit) } }   // at the end, its notch shows past the handle
             bar(NSRect(x: at - 2.2, y: 2, width: 4.4, height: 10), lit)
         default: // Ring: fills from the top. Flat ends, so the fill is exact.
             let c = NSPoint(x: 7, y: 7)
