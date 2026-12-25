@@ -1,10 +1,48 @@
-# Mac Throttle
+# <img src="docs/icon.png" alt="" width="44"> Mac Throttle
 
-**Your AI agent asks before it starts a heavy job.** A small menu bar dial for running Claude Code on a Mac you keep using: you pick how warm the Mac may run, and builds, tests and simulators wait while there is no room.
+**A menu bar dial for how hot your Mac may run while Claude Code works.** Pick a mode. Builds, tests and simulators then wait while the chip is too warm or too much is running, and start when there is room.
 
-<img src="docs/pill.png" alt="The menu bar item: a ring, the mode Design and 58 degrees" width="220">
+<p align="center"><img src="docs/panel.png" alt="The pop-up: five modes from Sleep to Forge, how long to stay in one, what it allows, and the fans" width="340"></p>
 
-<img src="docs/panel.png" alt="The pop-up: five modes from Sleep to Forge, how long to stay in one, and what it allows" width="340">
+## What it does
+
+- **You turn one dial.** Five modes, named after what you are doing.
+- **Claude asks before a heavy job.** A Claude Code hook holds a new build, test or simulator while there is no room. The job waits in line. A running job is not stopped.
+- **You see how warm it is.** The chip temperature sits in your menu bar, and the fans show while they work.
+- **A mode can end by itself.** After a long build it goes back to a calmer one.
+- **Your Mac is left alone unless you say so.** Slowing or pausing Claude's jobs and closing simulators are switches, and they are off.
+
+It is free (MIT), and the app uses no network: nothing it reads leaves your Mac.
+
+## The five modes
+
+| Mode | In the menu bar | Chip up to | Builds | Simulators | Threads | Stays |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Sleep** | <img src="docs/mode-sleep.png" alt="Sleep in the menu bar" width="96"> | 43°C | 1 | 1 | 1 | until you change it |
+| **Lap** | <img src="docs/mode-lap.png" alt="Lap in the menu bar" width="90"> | 58°C | 1 | 1 | 2 | until you change it |
+| **Design** | <img src="docs/mode-design.png" alt="Design in the menu bar" width="108"> | 68°C | 1 | 2 | 3 | until you change it |
+| **Build** | <img src="docs/mode-build.png" alt="Build in the menu bar" width="170"> | 78°C | 2 | 3 | 4 | 4 hours, then Lap |
+| **Forge** | <img src="docs/mode-forge.png" alt="Forge in the menu bar" width="170"> | 90°C | no fixed number | no fixed number | no fixed number | 2 hours, then Build |
+
+These are the starting numbers. You can change them in Settings.
+
+When a job has to wait, you and Claude get one line that says why, for example:
+
+```text
+chip 61 of 58°C
+a build started 24 s ago, next start in 36 s · chip 61°C
+```
+
+## Make it yours
+
+<p>
+<img src="docs/look-gauge.png" alt="Gauge icon" width="150">
+<img src="docs/look-bars.png" alt="Bars icon" width="150">
+<img src="docs/look-dots.png" alt="Dots icon" width="150">
+<img src="docs/look-lever.png" alt="Lever icon" width="150">
+</p>
+
+Five icons, six pill colours and four panel colour sets. There is also a weekly schedule. See [The pill](#the-pill).
 
 ## Install
 
@@ -25,35 +63,7 @@ You need a Mac with Apple silicon, macOS 26 or later and Apple's command line to
 | Connect Claude later | `~/mac-throttle/install.sh --claude` |
 | Remove it | `~/mac-throttle/install.sh --remove`, then delete what it names |
 
-## What makes it different
-
-- **It stops the heat before it starts.** A Claude Code hook holds a new build, test or simulator while the Mac is at the limit of your mode, and the job waits in line.
-- **Five modes you pick by what you do**, from Sleep to Forge. Each sets a chip limit and how many jobs may run.
-- **It does not touch your Mac unless you say so.** Slowing and pausing Claude's jobs, and closing simulators, are switches that are off.
-- **Free and open (MIT). The app uses no network:** nothing it reads leaves your Mac.
-
 It is tested with Claude Code only. The dial and the command line tools work with anything; see [Add your own AI tool](#add-your-own-ai-tool).
-
-## What is here
-
-| File | What it does |
-| --- | --- |
-| `MacThrottleMenu.swift` | Menu bar app. Left click: glass pop-up with five modes (Sleep, Lap, Design, Build, Forge). Right click: menu with Settings (looks, level limits, weekly schedule) |
-| `throttle` | Sets the level (1-100) and answers "may a heavy job start?" |
-| `heat-check` | One short report: temperature, load, memory, simulators, verdict |
-| `sensors.swift` | Reads the temperature sensors |
-| `install.sh` | Sets everything up in one go, updates it and takes it off |
-| `make-app.sh`, `icon/` | Puts Mac Throttle, with its icon, in your Applications folder |
-| `install-login-item.sh` | Starts the menu bar app at login (`--remove` undoes it) |
-| `throttle_mcp.py` | Local MCP server: Claude can read the limits and ask before a heavy job |
-| `throttle-gate.sh` | Claude Code hook: holds builds, tests and simulators while the Mac is too warm |
-| `connect-claude.sh` | Switches the server and the hook on or off |
-| `ai-check.sh`, `TESTING.md` | Set up your AI tool and test that it obeys Mac Throttle |
-| `claude-rules.md` | The instruction block for `~/.claude/CLAUDE.md` |
-| `CONNECT.md` | What is connected to Claude, and how to switch it off |
-| `throttle-watchdog.sh` | Lets paused builds go on if the app crashes |
-| `EFFICIENCY.md` | What the app costs in the background, measured |
-| `warmth`, `warmth_mcp.py`, `warmth-watchdog.sh` | The old names. They pass everything on to the new files |
 
 ## Build by hand
 
@@ -232,6 +242,27 @@ Check that your hook really holds. The gate lets a command run when it cannot re
 - The schedule changes the level when a block starts. After the block the level from before comes back.
 - The temperature is up to 30 seconds old while the Mac is cool, 60 on battery, 10 when it is hot or a build runs. Opening the pop-up reads it again.
 - `./MacThrottleMenu --test-plan` checks the schedule rules, `--test-follow` how Claude's jobs follow the dial, `--test-safety` the safety rules, `--test-pace` how often it reads.
+
+## What is here
+
+| File | What it does |
+| --- | --- |
+| `MacThrottleMenu.swift` | Menu bar app. Left click: glass pop-up with five modes (Sleep, Lap, Design, Build, Forge). Right click: menu with Settings (looks, level limits, weekly schedule) |
+| `throttle` | Sets the level (1-100) and answers "may a heavy job start?" |
+| `heat-check` | One short report: temperature, load, memory, simulators, verdict |
+| `sensors.swift` | Reads the temperature sensors |
+| `install.sh` | Sets everything up in one go, updates it and takes it off |
+| `make-app.sh`, `icon/` | Puts Mac Throttle, with its icon, in your Applications folder |
+| `install-login-item.sh` | Starts the menu bar app at login (`--remove` undoes it) |
+| `throttle_mcp.py` | Local MCP server: Claude can read the limits and ask before a heavy job |
+| `throttle-gate.sh` | Claude Code hook: holds builds, tests and simulators while the Mac is too warm |
+| `connect-claude.sh` | Switches the server and the hook on or off |
+| `ai-check.sh`, `TESTING.md` | Set up your AI tool and test that it obeys Mac Throttle |
+| `claude-rules.md` | The instruction block for `~/.claude/CLAUDE.md` |
+| `CONNECT.md` | What is connected to Claude, and how to switch it off |
+| `throttle-watchdog.sh` | Lets paused builds go on if the app crashes |
+| `EFFICIENCY.md` | What the app costs in the background, measured |
+| `warmth`, `warmth_mcp.py`, `warmth-watchdog.sh` | The old names. They pass everything on to the new files |
 
 ## Contributing
 
