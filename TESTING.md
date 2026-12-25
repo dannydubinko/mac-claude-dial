@@ -6,7 +6,7 @@ Mac Throttle can only hold back a tool that runs commands **on your Mac**: Claud
 
 ## 1. Install Mac Throttle
 
-One line in Terminal; [README.md](README.md#install) says what it does and what you need.
+One line in Terminal; [README.md](README.md#how-do-i-download-it) says what it does and what you need.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dannydubinko/mac-throttle/main/install.sh | bash

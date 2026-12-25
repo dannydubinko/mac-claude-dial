@@ -3,9 +3,23 @@
 > [!IMPORTANT]
 > **Mac Throttle needs macOS 27 or later**, on a Mac with Apple silicon.
 
+## What is this app?
+
 **A menu bar dial for how hot your Mac may run while Claude Code works.** Pick a mode. Builds, tests and simulators then wait while the chip is too warm or too much is running, and start when there is room.
 
 <p align="center"><img src="docs/panel.png" alt="The pop-up: five modes from Sleep to Forge, how long to stay in one, what it allows, and the fans" width="340"></p>
+
+## How do I download it?
+
+Open Terminal, paste this line and press Return:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dannydubinko/mac-throttle/main/install.sh | bash
+```
+
+It fetches the code into `~/mac-throttle`, builds the app, puts **Mac Throttle** in your Applications folder, starts it, and asks if it should connect Claude Code. Then click the ring in your menu bar and pick a mode. Until you do, nothing is held back.
+
+You need a Mac with Apple silicon, macOS 27 or later and Apple's command line tools. If the tools are missing, the script opens Apple's installer for them; run the line again when that is done. No sudo, no passwords, no account.
 
 ## What it does
 
@@ -47,17 +61,7 @@ a build started 24 s ago, next start in 36 s · chip 61°C
 
 Five icons, six pill colours and four panel colour sets. There is also a weekly schedule. See [The pill](#the-pill).
 
-## Install
-
-Open Terminal, paste this line and press Return:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/dannydubinko/mac-throttle/main/install.sh | bash
-```
-
-It fetches the code into `~/mac-throttle`, builds the app, puts **Mac Throttle** in your Applications folder, starts it, and asks if it should connect Claude Code. Then click the ring in your menu bar and pick a mode. Until you do, nothing is held back.
-
-You need a Mac with Apple silicon, macOS 27 or later and Apple's command line tools. If the tools are missing, the script opens Apple's installer for them; run the line again when that is done. No sudo, no passwords, no account.
+## Update, connect or remove
 
 | To | Do this |
 | --- | --- |
