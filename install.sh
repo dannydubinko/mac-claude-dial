@@ -42,7 +42,7 @@ main() { # everything is in functions, so bash has read the whole script before 
   esac
 
   [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || stop "Mac Throttle needs a Mac with Apple silicon."
-  (( $(sw_vers -productVersion | cut -d. -f1) >= 26 )) || stop "Mac Throttle needs macOS 26 or later."
+  (( $(sw_vers -productVersion | cut -d. -f1) >= 27 )) || stop "Mac Throttle needs macOS 27 or later."
 
   # Run from a copy of the code, or piped from the web?
   if [[ -n $src && -f $(dirname "$src")/MacThrottleMenu.swift ]]; then dir=$(cd "$(dirname "$src")" && pwd); here=1

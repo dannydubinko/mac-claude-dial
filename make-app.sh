@@ -37,7 +37,7 @@ cp "$dir/icon/AppIcon.icns" "$new/Contents/Resources/AppIcon.icns"
 info="$new/Contents/Info.plist"
 plutil -create xml1 "$info"
 for pair in CFBundleName="Mac Throttle" CFBundleDisplayName="Mac Throttle" CFBundleIdentifier="$id" CFBundleExecutable=MacThrottleMenu \
-    CFBundlePackageType=APPL CFBundleIconFile=AppIcon CFBundleShortVersionString=1.0 CFBundleVersion=1 LSMinimumSystemVersion=26.0 ThrottleFolder="$dir"; do
+    CFBundlePackageType=APPL CFBundleIconFile=AppIcon CFBundleShortVersionString=1.0 CFBundleVersion=1 LSMinimumSystemVersion=27.0 ThrottleFolder="$dir"; do
   plutil -insert "${pair%%=*}" -string "${pair#*=}" "$info"
 done
 plutil -insert LSUIElement -bool true "$info"   # in the menu bar, not in the Dock

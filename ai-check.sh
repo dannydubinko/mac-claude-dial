@@ -63,7 +63,7 @@ check() {
   echo "This Mac"
   [[ $(uname -m) == arm64 ]] && pass "Apple silicon" || fail "needs an Apple silicon Mac"
   major=$(sw_vers -productVersion | cut -d. -f1)
-  (( major >= 26 )) && pass "macOS $major" || fail "needs macOS 26 or later, this is $major"
+  (( major >= 27 )) && pass "macOS $major" || fail "needs macOS 27 or later, this is $major"
   [[ -x /usr/bin/jq ]] && pass "jq" || fail "/usr/bin/jq is missing"
   [[ -x $dir/sensors ]] && pass "sensors is built" || fail "build it: swiftc -O sensors.swift -o sensors"
   [[ -x $dir/MacThrottleMenu ]] && pass "menu bar app is built" || fail "build it: swiftc -O MacThrottleMenu.swift -o MacThrottleMenu"

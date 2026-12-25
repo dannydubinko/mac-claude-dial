@@ -1,5 +1,8 @@
 # <img src="docs/icon.png" alt="" width="44"> Mac Throttle
 
+> [!IMPORTANT]
+> **Mac Throttle needs macOS 27 or later**, on a Mac with Apple silicon.
+
 **A menu bar dial for how hot your Mac may run while Claude Code works.** Pick a mode. Builds, tests and simulators then wait while the chip is too warm or too much is running, and start when there is room.
 
 <p align="center"><img src="docs/panel.png" alt="The pop-up: five modes from Sleep to Forge, how long to stay in one, what it allows, and the fans" width="340"></p>
@@ -54,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/dannydubinko/mac-throttle/main/inst
 
 It fetches the code into `~/mac-throttle`, builds the app, puts **Mac Throttle** in your Applications folder, starts it, and asks if it should connect Claude Code. Then click the ring in your menu bar and pick a mode. Until you do, nothing is held back.
 
-You need a Mac with Apple silicon, macOS 26 or later and Apple's command line tools. If the tools are missing, the script opens Apple's installer for them; run the line again when that is done. No sudo, no passwords, no account.
+You need a Mac with Apple silicon, macOS 27 or later and Apple's command line tools. If the tools are missing, the script opens Apple's installer for them; run the line again when that is done. No sudo, no passwords, no account.
 
 | To | Do this |
 | --- | --- |
@@ -226,7 +229,7 @@ Check that your hook really holds. The gate lets a command run when it cannot re
 
 ## Known limits
 
-- Built and tried on one Mac only: an M4 Pro with macOS 27. Other chips and macOS 26 are not tested.
+- Built and tried on one Mac only: an M4 Pro with macOS 27. Other chips are not tested.
 - If no chip temperature can be read, the chip limit does not hold. The thermal state of macOS still does.
 - With `--set on`, Claude can set any level when you ask, and level 100 is Forge.
 - Temperatures, fan speeds and Hide use private Apple calls, so a macOS update may break them.
