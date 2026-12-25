@@ -405,8 +405,10 @@ struct FanRecord {
     // Fans at rest run a little above their slowest speed, so only under 0.9 they count as working.
     static func wanted(_ f: Fans?, builds: Int) -> Bool { f?.headroom.map { builds > 0 || $0 < 0.9 } ?? false }
     static func line(_ at: Date, level: Int, limit: Int?, chip: Double?, thermal: String, fans f: Fans, state: FanState, builds: Int, sims: Int, load: Double, swap: Int?) -> String {
-        [stamps.string(from: at), String(level), limit.map(String.init) ?? "", chip.map { String(Int($0)) } ?? "", thermal, f.rpm.map { String(Int($0)) }.joined(separator: " "),
-         String(format: "%.2f", f.headroom ?? 0), state.rawValue, String(builds), String(sims), String(format: "%.1f", load), swap.map(String.init) ?? ""].joined(separator: ",") + "\n"
+        let rpm = f.rpm.map { String(Int($0)) }.joined(separator: " ")
+        let fields: [String] = [stamps.string(from: at), String(level), limit.map(String.init) ?? "", chip.map { String(Int($0)) } ?? "", thermal, rpm,
+                                String(format: "%.2f", f.headroom ?? 0), state.rawValue, String(builds), String(sims), String(format: "%.1f", load), swap.map(String.init) ?? ""]
+        return fields.joined(separator: ",") + "\n"
     }
     func add(_ line: String) {
         let fd = open(path, O_CREAT | O_APPEND | O_RDWR | O_NOFOLLOW, 0o600)
@@ -905,7 +907,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         item.button?.target = self; item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
+#if canImport(AppKit, _version: 2700)   // the macOS 27 SDK
         if #available(macOS 27, *) { item.expandedInterfaceDelegate = self }
+#endif
         // Cmd-W closes the settings windows. The app has no visible main menu.
         let main = NSMenu(), file = NSMenuItem(), sub = NSMenu()
         sub.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")); file.submenu = sub; main.addItem(file); NSApp.mainMenu = main
@@ -1089,7 +1093,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSAnimationContext.runAnimationGroup { $0.duration = 0.16; panel.animator().alphaValue = 1 }
         outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.clickedOutside(NSEvent.mouseLocation) }
         // macOS 26: light the icon after the click, because the end of a click turns the light off. macOS 27 does it with the session below.
-        if #unavailable(macOS 27) { RunLoop.main.perform(inModes: [.default]) { [weak self] in if let self, self.outside != nil { self.item.button?.highlight(true) } } }
+        if !hasSessions { RunLoop.main.perform(inModes: [.default]) { [weak self] in if let self, self.outside != nil { self.item.button?.highlight(true) } } }
     }
     // A click on the icon while the pop-up is open can reach only this monitor: on macOS 27 neither clicked() nor the end of the
     // session comes. So close here. closedOutside makes a late clicked() or a new session from the same click do nothing.
@@ -1111,8 +1115,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func closePanel() {
         if let o = outside { NSEvent.removeMonitor(o); outside = nil; engine.watch(false) }
         if panel.isVisible { panel.orderOut(nil) }
-        if #available(macOS 27, *) { item.expandedInterfaceSession?.cancel() } else { item.button?.highlight(false) }
+#if canImport(AppKit, _version: 2700)   // the macOS 27 SDK
+        if #available(macOS 27, *) { item.expandedInterfaceSession?.cancel() }
+#endif
+        if !hasSessions { item.button?.highlight(false) }
     }
+#if canImport(AppKit, _version: 2700)   // the macOS 27 SDK
     // macOS 27 keeps the icon lit while a session runs. A click can arrive here, in clicked(), or in both: the second one does nothing.
     @available(macOS 27, *) func statusItem(_ s: NSStatusItem, didBegin session: NSStatusItemExpandedInterfaceSession) {
         let now = ProcessInfo.processInfo.systemUptime
@@ -1126,6 +1134,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if outside != nil { closePanel(); closedOutside = ProcessInfo.processInfo.systemUptime }
         if menuWanted { DispatchQueue.main.async { if self.menuWanted { self.showMenu() } } }
     }
+#endif
 
     // The pop-up and the menu cost nothing while they are closed: they are filled when they open.
     func rebuild() {
@@ -1689,7 +1698,17 @@ struct ScheduleView: View {
     }
 }
 
+#if canImport(AppKit, _version: 2700)   // the macOS 27 SDK
 @available(macOS 27, *) extension App: NSStatusItemExpandedInterfaceDelegate {}
+#endif
+
+// Menu bar sessions came with macOS 27. Built with an older SDK, or run on macOS 26, the app lights its icon itself.
+var hasSessions: Bool {
+#if canImport(AppKit, _version: 2700)   // the macOS 27 SDK
+    if #available(macOS 27, *) { return true }
+#endif
+    return false
+}
 
 final class GlassPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -2083,6 +2102,7 @@ if CommandLine.arguments.contains("--test-follow") {
 }
 // Debug: `MacThrottleMenu --test-fans` checks what the fans change, reads the real fans once, and quits.
 if CommandLine.arguments.contains("--test-fans") {
+    let calm: (FanState) -> Bool = { $0 == FanState.normal }
     struct Play {
         var r = FanRules(), t = Date(timeIntervalSince1970: 0), chip = 60.0
         mutating func go(_ seconds: Int, _ room: Double?, _ chip: Double?, rise: Double = 0, thermal: String = "nominal", level: Int = 100, limit: Int? = 90, every: Int = 10) -> [FanState] {
@@ -2101,28 +2121,28 @@ if CommandLine.arguments.contains("--test-fans") {
     check("slow fans, warm chip: room after 60 s, not sooner", up[5] == .normal && up[6] == .room && up.last == .room && a.r.bonus == 1)
     check("between 0.3 and 0.5 the room stays", a.go(300, 0.35, 80).allSatisfy { $0 == .room })
     check("under 0.3 it ends at once", a.go(10, 0.29, 80) == [.normal])
-    check("between 0.3 and 0.5 it does not come back", a.go(300, 0.45, 80).allSatisfy { $0 == .normal })
+    check("between 0.3 and 0.5 it does not come back", a.go(300, 0.45, 80).allSatisfy(calm))
     var b = Play(); _ = b.go(90, 0.9, 80)
     check("less than 5 C under the limit: the room ends", b.go(10, 0.9, 86) == [.normal])
     _ = b.go(90, 0.9, 80)
     check("macOS says fair: the room ends", b.go(10, 0.9, 80, thermal: "fair") == [.normal])
-    for m in [5, 35, 55, 80] { var c = Play(); check("level \(m): the fans change nothing", (c.go(300, 1, 40, level: m, limit: 68) + c.go(300, 0, 55, rise: 1, level: m, limit: 68)).allSatisfy { $0 == .normal }) }
+    for m in [5, 35, 55, 80] { var c = Play(); check("level \(m): the fans change nothing", (c.go(300, 1, 40, level: m, limit: 68) + c.go(300, 0, 55, rise: 1, level: m, limit: 68)).allSatisfy(calm)) }
     var d = Play(); check("Build mode: room under 73 C", d.go(120, 0.9, 72, level: 75, limit: 78).last == .room)
-    check("a new mode must earn its room again", d.go(50, 0.9, 72, level: 100, limit: 90).allSatisfy { $0 == .normal })
+    check("a new mode must earn its room again", d.go(50, 0.9, 72, level: 100, limit: 90).allSatisfy(calm))
     var e = Play(); let hot = e.go(120, 0.05, 76, rise: 1)
     check("fans near their maximum and the chip gets warmer: hold", hot.contains(.hold) && hot.last == .hold)
     let flat = e.go(200, 0.05, 88)
     check("the chip stays the same for a minute: the hold ends, and not at once", flat[0] == .hold && flat[5] == .hold && flat.last == .normal && zip(flat, flat.dropFirst()).filter { $0 != $1 }.count == 1)
     _ = e.go(10, 0.5, 60); var f = Play(); _ = f.go(120, 0.05, 76, rise: 1)
     check("the fans have room again: the hold ends", f.go(10, 0.3, 88) == [.normal])
-    var g = Play(); check("fans near their maximum, steady chip: no hold", g.go(600, 0.05, 80).allSatisfy { $0 == .normal })
-    var h = Play(); check("fans near their maximum, but the chip is cool: no hold", h.go(120, 0.05, 50, rise: 1).allSatisfy { $0 == .normal })
-    var i = Play(); check("a chip that jumps 2 C up and down: no hold", (0..<60).flatMap { i.go(10, 0.05, $0 % 2 == 0 ? 80 : 82) }.allSatisfy { $0 == .normal })
+    var g = Play(); check("fans near their maximum, steady chip: no hold", g.go(600, 0.05, 80).allSatisfy(calm))
+    var h = Play(); check("fans near their maximum, but the chip is cool: no hold", h.go(120, 0.05, 50, rise: 1).allSatisfy(calm))
+    var i = Play(); check("a chip that jumps 2 C up and down: no hold", (0..<60).flatMap { i.go(10, 0.05, $0 % 2 == 0 ? 80 : 82) }.allSatisfy(calm))
     var j = Play(); _ = j.go(90, 0.9, 80)
     check("no fan data or no chip sensor: unknown, no bonus", j.go(10, nil, 80) == [.unknown] && j.r.bonus == 0 && j.go(10, 0.9, nil) == [.unknown])
     var k = Play(); _ = k.go(90, 0.9, 80); k.t += 100
     check("a long gap: the Mac slept, the room starts again", k.go(10, 0.9, 80) == [.normal])
-    var l = Play(); check("limit off: no bonus", l.go(300, 0.9, 60, limit: nil).allSatisfy { $0 == .normal })
+    var l = Play(); check("limit off: no bonus", l.go(300, 0.9, 60, limit: nil).allSatisfy(calm))
     var m = Play(); check("readings 60 s apart, on battery: room too", m.go(300, 0.9, 50, every: 60).last == .room)
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     let t0 = DispatchTime.now(), first = readFans(), t1 = DispatchTime.now(); _ = readFans(); let t2 = DispatchTime.now()
